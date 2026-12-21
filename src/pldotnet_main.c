@@ -894,10 +894,10 @@ static bool pldotnet_BuildFunctionDecl(
         return false;
     }
 
-    if (!pldotnet_CompileUserFunction(function_decl)) {
-        elog(ERROR, "PL.NET function \"%s\".", function_decl->func_name);
-        return false;
-    }
+    if (!pldotnet_CompileUserFunction(function_decl))
+        ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+                        errmsg("could not compile PL/C# function \"%s\"",
+                               function_decl->func_name)));
 
     return true;
 }
@@ -998,6 +998,7 @@ static bool pldotnet_CompileUserFunction(
         (char *)declaration->func_param_modes, num_output_values,
         (void *)declaration->func_body, declaration->support_null_input);
 
+    CHECK_FOR_INTERRUPTS();
     return 0 == should_be_zero;
 }
 
