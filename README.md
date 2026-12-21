@@ -25,19 +25,10 @@ See `tests/csharp` for more examples.
 
 ## Major features
 
-We support  all SQL function modes:
-- normal procedures and functions
-- full support for trigger functions: trigger arguments, old/new row, row rewriting (where allowed), and all the standard trigger information
-- set-returning functions, nicely mapped to iterators in C#
-- table functions, as well as functions returning records or sets of records
-- full support for IN/OUT/INOUT functions
-- full support for trigger functions: 
-    + trigger function arguments, 
-    + old row and new row,
-    + row rewriting (where allowed by SQL), and 
-    + all the standard trigger information: Name, When, Level, Event, Table Name, Table Schema, etc
-
-Data types and SPI are described below.
+PL/.NET supports C# functions and procedures, anonymous blocks, IN/OUT/INOUT
+arguments, iterators returning sets, records, table functions and triggers.
+Row triggers can inspect old and new values and rewrite rows where PostgreSQL
+permits it.
 
 ## Data type support
 
@@ -87,17 +78,11 @@ are nullable, have full array support.
 
 ## SPI
 
-Our SPI leverages the NPGSQL client library to provide a native dotnet
-implementation, making it maximally compatible with existing client code.
-We intercepted the NPGSQL calls at a very low level to replace the
-client protocol handling with SPI calls; NPGSQL was otherwise unmodified.
-We imported the NPGSQL test suite as stored procedures and are using
-it for our testing, giving us high confidence in our compatibility.
-
-Work remains to improve the compatibility and add features.  Our biggest
-category of NPGSQL incompatibility is error mapping, because SPI throws
-exceptions differently than NPGSQL does.  Such incompatibilities are
-minor, and work continues to improve them.
+Use `Spi.ExecuteScalar(cmd)` or `Spi.ExecuteReader(cmd)` with an Npgsql
+command to run SQL in the current PostgreSQL session. Generated C# also
+provides a synchronous compatibility API for earlier server-side examples.
+See the [SPI example and limitations](docs/windows-support.md#in-process-sql)
+and the [C# SPI regression tests](tests/csharp/testspi.sql).
 
 Here are our currently tested SPI operations:
 
@@ -130,24 +115,9 @@ Here are our currently tested SPI operations:
     - Array types
     - Record
 
-## What we don't have
-
-We lack support for multirange, enum, and composite/table types.
-
-Our SPI implementation lacks some minor features like sub-transactions.
-
-We fully support Linux and provide dpkg's for Debian and Ubuntu, but we do not yet have packaging on Windows or OS/X.
-
-Our package build system for dpkg is functional but not as tidy as we would like.
-
-We welcome code submissions to address any of these features, and we hope to improve them all in time.
-
 ## Getting started
 
-To get started with pldotnet, you will need to install it on your
-PostgreSQL server. Detailed installation instructions can be found in the
-pldotnet [Wiki pages](https://github.com/Brick-Abode/pldotnet/wiki), along
-with examples and information on the supported PostgreSQL data types.
-
-Feel free to open an issue or a discussion topic on our GitHub repository.
-
+Follow the [build and verification guide](docs/windows-support.md).
+The GitHub Actions workflow tests a clean Windows x64 installation.
+The C# language runs with the server account's privileges. Restrict its
+use to trusted authors.

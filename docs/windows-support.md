@@ -61,10 +61,13 @@ for that process if it is outside the default location. The verification
 script runs `initdb`, starts the server with `pg_ctl`, runs
 [tests/smoke.sql](../tests/smoke.sql) with `ON_ERROR_STOP` and stops the
 server in a finally block. The SQL creates the extension, checks a nullable
-scalar, a set-returning iterator, SPI reads from a temporary table, error
-recovery and a BEFORE INSERT trigger that rewrites integer and UTF-8 text
-fields. A wrong value raises an exception. Logs go to `logs/` on success
-and failure.
+scalar, a 64-bit timestamp, a 13-bit string, a set-returning iterator,
+SPI writes from an inline C# block, reads from the same temporary table,
+error recovery and a BEFORE INSERT trigger that rewrites integer and UTF-8
+text fields. A wrong value raises an exception. Logs go to `logs/` on
+success and failure. CI runs the build and test phases separately and
+waits directly for the startup process. On Windows a server can keep an
+inherited PowerShell output pipe open after `pg_ctl` exits.
 
 ## Changes from the 2024 source
 
@@ -77,7 +80,9 @@ and failure.
 - PostgreSQL dynahash replaces GLib. Each backend checks the pg_proc tuple
   version before reusing compiled code. PG19 uses `uint8` for bitmaps.
   SRFs use public memory-context callbacks. Returned datums and trigger
-  tuples stay alive across `SPI_finish`.
+  tuples stay alive across `SPI_finish`. Time and money interfaces use
+  fixed-width integers because Windows `long` is 32 bits. Bit strings
+  copy the number of bytes in the packed value.
 - The extension exports the handlers and native conversions. It locates
   hostfxr via nethost and uses wide Windows loader APIs or Unix dlopen.
   Managed files are relative to PostgreSQL's `pkglib_path`. The P/Invoke
@@ -87,7 +92,9 @@ and failure.
 - The published Npgsql package replaces the driver fork and its embedded
   NUnit tests. Explicit mappings connect public `NpgsqlDbType` values to
   PostgreSQL OIDs, including arrays and ranges. Specify the type explicitly
-  for NULL and ambiguous CLR values.
+  for NULL and ambiguous CLR values. The historical generator and results
+  in `tests/npgsql` depend on the old fork. Use
+  [the C# SPI tests](../tests/csharp/testspi.sql) for this implementation.
 
 ## In-process SQL
 
@@ -122,8 +129,11 @@ a `PostgresException`. Fully qualified client calls still use stock Npgsql.
   control depends on PostgreSQL allowing a non-atomic CALL.
 - This is a fresh-install verification of extension version 0.9. Plan a
   versioned migration for existing installations before distribution.
-  Run the wider C# regression suite, packaging checks and long-running
-  backend tests before proposing upstream integration.
+  The wider C# SQL suite passed 569 checks locally on Linux with PostgreSQL
+  19.0 (XML enabled), SDK 11.0.100 and runtime 11.0.0. The DLL fixture
+  path in `testdll.sql` was adjusted to a server-readable copy for that
+  run. Run the wider suite on Windows, check packaging and exercise
+  long-running backends before proposing upstream integration.
 - Linux uses PGXS. With `pg_config` and the SDK on PATH, run `make` and
   `make pldotnet-install`, setting `DOTNET_ROOT` if needed. The Linux
   target links the SDK's static nethost library and publishes the same
