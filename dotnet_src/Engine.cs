@@ -68,7 +68,7 @@ namespace PlDotNET
             // Resolve P/Invokes back to the same extension that Postgres loaded.
             // On Windows the managed and native DLL names differ only in case.
             string file = OperatingSystem.IsWindows() ? "pldotnet.dll" : "pldotnet.so";
-            IntPtr native = NativeLibrary.Load(Path.GetFullPath(Path.Combine(AssemblyDirectory, "..", file)));
+            IntPtr native = NativeLibrary.Load(Path.GetFullPath(Path.Combine(AssemblyDirectory, "..", "..", file)));
             IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path) =>
                 name == "pldotnet" ? native : IntPtr.Zero;
             NativeLibrary.SetDllImportResolver(typeof(Elog).Assembly, Resolve);

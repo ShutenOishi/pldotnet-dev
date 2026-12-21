@@ -29,7 +29,8 @@ PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
 pldotnet-install: install
-	dotnet publish dotnet_src/PlDotNET.csproj -c Release -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed"
+	dotnet publish dotnet_src/PlDotNET.csproj -c Release -f net10.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net10.0"
+	dotnet publish dotnet_src/PlDotNET.csproj -c Release -f net11.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net11.0"
 
 pldotnet-uninstall: uninstall
 	rm -rf "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed"

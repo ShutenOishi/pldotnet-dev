@@ -14,6 +14,7 @@
  */
 
 #include "pldotnet_hostfxr.h"
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #define LOAD_SYMBOL GetProcAddress
@@ -27,7 +28,7 @@
 static const char_t *host_string(const char *value) {
 #ifdef _WIN32
     int length = MultiByteToWideChar(CP_ACP, 0, value, -1, NULL, 0);
-    char_t *result = palloc(sizeof(char_t) * length);
+    char_t *result = palloc_array(char_t, length);
 
     if (!length || !MultiByteToWideChar(CP_ACP, 0, value, -1, result, length))
         elog(ERROR, "pldotnet: invalid host path or method name");
@@ -37,7 +38,22 @@ static const char_t *host_string(const char *value) {
 #endif
 }
 
-dotnet_loader pldotnet_LoadRuntime(const char *config_path) {
+/* Resolve first, without starting a CLR. Only one runtime can be selected
+ * per backend. Reject cross-major roll-forward even with host overrides. */
+static void HOSTFXR_CALLTYPE resolved_framework(
+    const struct hostfxr_resolve_frameworks_result *result, void *data) {
+    if (result->resolved_count == 1 && result->unresolved_count == 0) {
+        const char_t *version = result->resolved_frameworks[0].resolved_version;
+        if (version && version[0] == '1' && version[1] >= '0' &&
+            version[1] <= '1' && version[2] == '.')
+            *(int *)data = 10 + (version[1] - '0');
+    }
+}
+
+dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
+    const char *requested = getenv("PLDOTNET_RUNTIME");
+    const char_t *config = NULL;
+    hostfxr_resolve_frameworks_for_runtime_config_fn resolve;
     char_t path[MAXPGPATH];
     size_t size = lengthof(path);
     hostfxr_initialize_for_runtime_config_fn initialize;
@@ -69,12 +85,41 @@ dotnet_loader pldotnet_LoadRuntime(const char *config_path) {
     get_delegate = (hostfxr_get_runtime_delegate_fn)
         LOAD_SYMBOL(lib, "hostfxr_get_runtime_delegate");
     close_context = (hostfxr_close_fn)LOAD_SYMBOL(lib, "hostfxr_close");
-    if (!initialize || !get_delegate || !close_context)
+    resolve = (hostfxr_resolve_frameworks_for_runtime_config_fn)
+        LOAD_SYMBOL(lib, "hostfxr_resolve_frameworks_for_runtime_config");
+    if (!initialize || !get_delegate || !close_context || !resolve)
         elog(ERROR, "pldotnet: hostfxr is missing a required entry point");
 
-    rc = initialize(host_string(config_path), NULL, &context);
+    if (requested && strcmp(requested, "10") && strcmp(requested, "11"))
+        elog(ERROR, "pldotnet: PLDOTNET_RUNTIME must be 10 or 11");
+    for (int major = 11; major >= 10; --major) {
+        char filename[MAXPGPATH];
+        const char_t *candidate;
+        struct stat st;
+        int actual = 0;
+
+        if (requested && atoi(requested) != major)
+            continue;
+        if (snprintf(filename, sizeof(filename), "%s/net%d.0/PlDotNET.runtimeconfig.json",
+                     directory, major) >= sizeof(filename) ||
+            snprintf(library, MAXPGPATH, "%s/net%d.0/PlDotNET.dll",
+                     directory, major) >= MAXPGPATH)
+            elog(ERROR, "pldotnet: managed installation path too long");
+        if (stat(filename, &st) != 0 || stat(library, &st) != 0)
+            continue;
+        candidate = host_string(pstrdup(filename));
+        if (resolve(candidate, NULL, resolved_framework, &actual) == 0 &&
+            actual == major) {
+            config = candidate;
+            break;
+        }
+    }
+    if (!config)
+        elog(ERROR, "pldotnet: no matching .NET %s runtime and managed installation in %s",
+             requested ? requested : "10/11", directory);
+    rc = initialize(config, NULL, &context);
     if (rc < 0 || !context)
-        elog(ERROR, "pldotnet: cannot initialize %s (0x%x)", config_path, rc);
+        elog(ERROR, "pldotnet: cannot initialize %s (0x%x)", library, rc);
 
     rc = get_delegate(context, hdt_load_assembly_and_get_function_pointer, &loader);
     close_context(context);

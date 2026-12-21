@@ -360,13 +360,12 @@ Datum plcsharp_validator(PG_FUNCTION_ARGS) {
 }
 
 void pldotnet_SetDotNetMethods(void) {
-    char config[MAXPGPATH];
+    char directory[MAXPGPATH];
     char library[MAXPGPATH];
     dotnet_loader loader;
 
-    SNPRINTF(config, sizeof(config), "%s/pldotnet-managed/PlDotNET.runtimeconfig.json", pkglib_path);
-    SNPRINTF(library, sizeof(library), "%s/pldotnet-managed/PlDotNET.dll", pkglib_path);
-    loader = pldotnet_LoadRuntime(config);
+    SNPRINTF(directory, sizeof(directory), "%s/pldotnet-managed", pkglib_path);
+    loader = pldotnet_LoadRuntime(directory, library);
 
 #define BIND(name) pldotnet_BindMethod(loader, library, "PlDotNET.Engine, PlDotNET", \
                                        #name, "PlDotNET.Engine+Del" #name ", PlDotNET")

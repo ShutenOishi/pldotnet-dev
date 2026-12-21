@@ -58,7 +58,7 @@ typedef int(CORECLR_DELEGATE_CALLTYPE *run_user_tg_fn)(
 typedef void(CORECLR_DELEGATE_CALLTYPE *unload_assemblies_fn)(
     uint32_t functionId);
 
-dotnet_loader pldotnet_LoadRuntime(const char *config_path);
+dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library);
 void *pldotnet_BindMethod(dotnet_loader loader, const char *library_path,
                           const char *type, const char *method,
                           const char *delegate_type);

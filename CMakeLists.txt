@@ -39,7 +39,9 @@ target_link_libraries(pldotnet PRIVATE "${PGROOT}/lib/postgres.lib" "${host}/net
 
 add_custom_target(managed ALL
   COMMAND "${DOTNET_ROOT}/dotnet.exe" publish dotnet_src/PlDotNET.csproj
-          --configuration Release --output "${CMAKE_BINARY_DIR}/managed"
+          -c Release -f net10.0 -o "${CMAKE_BINARY_DIR}/managed/net10.0"
+  COMMAND "${DOTNET_ROOT}/dotnet.exe" publish dotnet_src/PlDotNET.csproj
+          -c Release -f net11.0 -o "${CMAKE_BINARY_DIR}/managed/net11.0"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   VERBATIM)
 
