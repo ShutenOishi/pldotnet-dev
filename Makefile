@@ -85,6 +85,10 @@ build-package-arm-bash:
 
 pre-tests-script:
 	dotnet build $(CURRENT_DIR)/tests/csharp/DotNetTestProject -c Release
+	for tfm in net10.0 net11.0; do \
+		install -D -m 644 "tests/csharp/DotNetTestProject/bin/Release/$$tfm/CSharpTest.dll" \
+		    "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/$$tfm/assemblies/CSharpTest.dll" || exit 1; \
+	done
 	mkdir -p automated_test_results
 	find automated_test_results -mindepth 1 -delete
 	echo 'DROP TABLE IF EXISTS automated_test_results;CREATE TABLE automated_test_results(ID SERIAL PRIMARY KEY, FEATURE TEXT, TEST_NAME TEXT, RESULT boolean);' | (sudo -u $(DBUSER)  psql)
@@ -150,11 +154,3 @@ spi-tests:
 	$(MAKE) pre-tests-script
 	cat tests/csharp/testspi.sql | (sudo -u postgres  psql 2>&1) | tee automated_test_results/testspi.out
 	$(MAKE) post-tests-script
-
-npgsql-tests:
-	bash tests/npgsql/run_tests.sh
-	$(PYTHON) tests/npgsql/process_npgsql_results.py
-
-npgsql-working-tests:
-	bash tests/npgsql/run_working_tests.sh
-	$(PYTHON) tests/npgsql/process_npgsql_results.py

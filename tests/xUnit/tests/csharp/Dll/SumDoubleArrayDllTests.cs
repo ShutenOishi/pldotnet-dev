@@ -10,7 +10,7 @@ using System.Linq;
 public class SumDoubleArrayDllTests : PlDotNetTest
 {
     private static readonly string FunctionBody = @"
-'/app/pldotnet/tests/csharp/DotNetTestProject/bin/Release/net11.0/CSharpTest.dll:TestDLLFunctions.TestClass!sumdoublearray'
+'CSharpTest.dll:TestDLLFunctions.TestClass!sumdoublearray'
     ";
 
     public SumDoubleArrayDllTests()

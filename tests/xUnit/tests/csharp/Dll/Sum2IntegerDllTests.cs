@@ -10,7 +10,7 @@ using System.Linq;
 public class Sum2IntegerDllTests : PlDotNetTest
 {
     private static readonly string FunctionBody = @"
-'/app/pldotnet/tests/csharp/DotNetTestProject/bin/Release/net11.0/CSharpTest.dll:TestDLLFunctions.TestClass!sum2integer'
+'CSharpTest.dll:TestDLLFunctions.TestClass!sum2integer'
     ";
 
     public Sum2IntegerDllTests()

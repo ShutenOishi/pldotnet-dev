@@ -1,6 +1,5 @@
 using System.Data;
 using Npgsql;
-using DotNetEnv;
 using System.Collections.Generic;
 using Xunit;
 using System.Collections;

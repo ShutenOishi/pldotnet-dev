@@ -10,7 +10,7 @@ using System.Linq;
 public class ConcatenateVarCharsDllTests : PlDotNetTest
 {
     private static readonly string FunctionBody = @"
-'/app/pldotnet/tests/csharp/DotNetTestProject/bin/Release/net11.0/CSharpTest.dll:TestDLLFunctions.TestClass!concatenatevarchars'
+'CSharpTest.dll:TestDLLFunctions.TestClass!concatenatevarchars'
     ";
 
     public ConcatenateVarCharsDllTests()

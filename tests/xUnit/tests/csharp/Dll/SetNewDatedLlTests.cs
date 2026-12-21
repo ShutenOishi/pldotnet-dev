@@ -10,7 +10,7 @@ using System.Linq;
 public class SetNewDatedLlTests : PlDotNetTest
 {
     private static readonly string FunctionBody = @"
-'/app/pldotnet/tests/csharp/DotNetTestProject/bin/Release/net11.0/CSharpTest.dll:TestDLLFunctions.TestClass!setnewdate'
+'CSharpTest.dll:TestDLLFunctions.TestClass!setnewdate'
     ";
 
     public SetNewDatedLlTests()
