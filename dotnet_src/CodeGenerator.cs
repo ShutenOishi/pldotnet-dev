@@ -493,7 +493,7 @@ namespace PlDotNET
                         rv = (int){this.UserFunctionPrefix}.{this.FuncName}(tg);
 
                     }}
-                    catch (Exception ex)
+                    catch (Exception ex) when (ex.GetBaseException() is not (Npgsql.PostgresException or OperationCanceledException))
                     {{
                         Elog.Warning(""Trigger gave an error: "" + ex.ToString());
                         return (int)ReturnMode.Error;

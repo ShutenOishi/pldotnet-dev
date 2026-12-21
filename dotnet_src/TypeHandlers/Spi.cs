@@ -28,6 +28,30 @@ public static class Spi
             throw new InvalidOperationException("SPI requires the active PL/C# backend thread.");
     }
 
+    /// <summary>Poll PostgreSQL cancellation from a managed loop on the backend thread.</summary>
+    public static void ThrowIfCancellationRequested()
+    {
+        CheckSession();
+        if (pldotnet_CancelPending())
+            throw new OperationCanceledException("PostgreSQL cancellation requested.");
+    }
+
+    [DllImport("pldotnet")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool pldotnet_CancelPending();
+
+    [DllImport("pldotnet")]
+    internal static extern int pldotnet_ManagedError(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string state,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string message);
+
+    internal static int Report(Exception exception) => exception.GetBaseException() switch
+    {
+        PostgresException pg => pldotnet_ManagedError(pg.SqlState, pg.MessageText),
+        OperationCanceledException => pldotnet_ManagedError("57014", "PL/C# operation cancelled."),
+        var error => pldotnet_ManagedError("38000", $"{error.GetType().Name}: {error.Message}"),
+    };
+
     public static SpiDataReader ExecuteReader(NpgsqlCommand command)
     {
         if (command.Connection != null || command.CommandType != CommandType.Text)
@@ -46,7 +70,7 @@ public static class Spi
 
     internal static IEnumerable<Result> Execute(string sql, NpgsqlParameterCollection parameters)
     {
-        CheckSession();
+        ThrowIfCancellationRequested();
         var types = new OID[parameters.Count];
         var values = new IntPtr[parameters.Count];
         var nulls = new byte[parameters.Count];
@@ -133,6 +157,7 @@ public static class Spi
 
         for (int row = 0; row < count; row++)
         {
+            if ((row & 255) == 0) ThrowIfCancellationRequested();
             pldotnet_GetRow(table, row, values, nulls);
             rows[row] = new object[columns];
             for (int col = 0; col < columns; col++)
@@ -155,8 +180,12 @@ public static class Spi
 
         try
         {
-            IntPtr message = pldotnet_SPIError(error, out IntPtr state);
-            throw new PostgresException(Marshal.PtrToStringUTF8(message)!, "ERROR", "ERROR", Marshal.PtrToStringUTF8(state)!);
+            var fields = new IntPtr[12];
+            IntPtr message = pldotnet_SPIError(error, fields, out int position, out int internalPosition, out int line);
+            string? Field(int i) => Marshal.PtrToStringUTF8(fields[i]);
+            throw new PostgresException(Marshal.PtrToStringUTF8(message)!, "ERROR", "ERROR", Field(0)!,
+                Field(1), Field(2), position, internalPosition, Field(3), Field(4), Field(5),
+                Field(6), Field(7), Field(8), Field(9), Field(10), line.ToString(), Field(11));
         }
         finally
         {
@@ -178,7 +207,8 @@ public static class Spi
     private static extern void pldotnet_SPIEndTransaction([MarshalAs(UnmanagedType.I1)] bool commit, out IntPtr error);
 
     [DllImport("pldotnet")]
-    private static extern IntPtr pldotnet_SPIError(IntPtr error, out IntPtr state);
+    private static extern IntPtr pldotnet_SPIError(IntPtr error, [Out] IntPtr[] fields,
+        out int position, out int internalPosition, out int line);
 
     [DllImport("pldotnet")]
     private static extern void pldotnet_FreeErrorData(IntPtr error);

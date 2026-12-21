@@ -25,8 +25,47 @@
 
 #include <access/htup_details.h>
 #include <access/xact.h>
+#include <miscadmin.h>
+#include <mb/pg_wchar.h>
 #include <utils/memutils.h>
 #include <utils/resowner.h>
+
+int pldotnet_max_spi_rows;
+
+/* Only used on the backend thread. A managed failure is consumed immediately
+ * after the delegate returns, never by calling ereport across managed frames. */
+static char failure_message[1024];
+static int failure_state;
+static bool spi_cancelled;
+
+bool pldotnet_CancelPending(void) {
+    /* On Windows, dispatch queued signals before inspecting the flags. */
+    return spi_cancelled || (INTERRUPTS_PENDING_CONDITION() &&
+           (QueryCancelPending || ProcDiePending || ClientConnectionLost));
+}
+
+int pldotnet_ManagedError(const char *state, const char *message) {
+    int len = pg_mbcliplen(message, strlen(message), sizeof(failure_message) - 1);
+
+    failure_state = ERRCODE_EXTERNAL_ROUTINE_EXCEPTION;
+    if (strlen(state) == 5 && strspn(state, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 5)
+        failure_state = MAKE_SQLSTATE(state[0], state[1], state[2], state[3], state[4]);
+    memcpy(failure_message, message, len);
+    failure_message[len] = '\0';
+    return -1;
+}
+
+void pldotnet_CheckManagedResult(int result) {
+    bool cancelled = spi_cancelled;
+
+    spi_cancelled = false;
+    CHECK_FOR_INTERRUPTS();
+    if (cancelled)
+        ereport(ERROR, (errcode(ERRCODE_QUERY_CANCELED),
+                        errmsg("PL/C# SPI query cancelled")));
+    if (result == -1)
+        ereport(ERROR, (errcode(failure_state), errmsg_internal("%s", failure_message)));
+}
 
 /* A PostgreSQL ERROR must not longjmp over a managed stack frame. Roll
  * back the failed statement before returning control to a C# catch block. */
@@ -36,16 +75,23 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
     MemoryContext caller = CurrentMemoryContext;
     ResourceOwner owner = CurrentResourceOwner;
     SPITupleTable *volatile table = NULL;
+    int nesting = GetCurrentTransactionNestLevel();
+    long limit = pldotnet_max_spi_rows;
 
     *error = NULL;
     *processed = 0;
-    BeginInternalSubTransaction(NULL);
     PG_TRY();
     {
-        int rc = SPI_execute_with_args(sql, count, types, values, nulls, false, 0);
+        int rc;
+
+        BeginInternalSubTransaction(NULL);
+        rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
 
         if (rc < 0)
             elog(ERROR, "SPI_execute_with_args: %s", SPI_result_code_string(rc));
+        if (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit)
+            ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                            errmsg("SPI result exceeds pldotnet.max_spi_rows (%ld)", limit)));
         table = SPI_tuptable;
         *processed = table ? table->numvals : SPI_processed;
         ReleaseCurrentSubTransaction();
@@ -55,7 +101,10 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
         MemoryContextSwitchTo(caller);
         *error = CopyErrorData();
         FlushErrorState();
-        RollbackAndReleaseCurrentSubTransaction();
+        if ((*error)->sqlerrcode == ERRCODE_QUERY_CANCELED)
+            spi_cancelled = true;
+        if (GetCurrentTransactionNestLevel() > nesting)
+            RollbackAndReleaseCurrentSubTransaction();
         table = NULL;
     }
     PG_END_TRY();
@@ -85,8 +134,24 @@ void pldotnet_SPIEndTransaction(bool commit, ErrorData **error) {
     PG_END_TRY();
 }
 
-const char *pldotnet_SPIError(ErrorData *error, const char **state) {
-    *state = unpack_sql_state(error->sqlerrcode);
+/* All fields are borrowed until the managed side copies them. */
+const char *pldotnet_SPIError(ErrorData *error, const char **fields, int *position,
+                              int *internal_position, int *line) {
+    fields[0] = unpack_sql_state(error->sqlerrcode);
+    fields[1] = error->detail;
+    fields[2] = error->hint;
+    fields[3] = error->internalquery;
+    fields[4] = error->context;
+    fields[5] = error->schema_name;
+    fields[6] = error->table_name;
+    fields[7] = error->column_name;
+    fields[8] = error->datatype_name;
+    fields[9] = error->constraint_name;
+    fields[10] = error->filename;
+    fields[11] = error->funcname;
+    *position = error->cursorpos;
+    *internal_position = error->internalpos;
+    *line = error->lineno;
     return error->message;
 }
 

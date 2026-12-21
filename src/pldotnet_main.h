@@ -40,6 +40,7 @@
 
 
 extern HTAB *procedures;
+extern int pldotnet_max_cached_functions;
 
 /**
  * @brief Writes formatted output to a string using snprintf and checks if the

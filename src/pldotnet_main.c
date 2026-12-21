@@ -14,6 +14,7 @@
  */
 
 #include "pldotnet_main.h"
+#include "pldotnet_spi.h"
 #include <lib/stringinfo.h>
 
 #define ASSERT(x)                                                        \
@@ -565,6 +566,7 @@ static Datum pldotnet_execute_trigger(
                               new_row, triggerName, triggerWhen, triggerLevel,
                               triggerEvent, relationId, tableName, tableSchema,
                               arguments, nargs);
+    pldotnet_CheckManagedResult(retval);
 
     if (retval == RETURN_NORMAL) {
         // On NORMAL, we return the original tuple
@@ -735,6 +737,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                 function_decl->func_oid, (uint64_t)funcctx->user_fctx,
                 CALL_SRF_FIRST, arglist, function_decl->num_input_args,
                 nullmap, (void *)output);
+            pldotnet_CheckManagedResult(retval);
             if (nullmap) pfree(nullmap);  // no longer needed
             if (arglist) pfree(arglist);  // no longer needed
 
@@ -754,6 +757,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                                    0,     // only needed on first call
                                    NULL,  // only needed on first call
                                    (void *)output);
+        pldotnet_CheckManagedResult(retval);
 
         if (retval == RETURN_SRF_DONE) SRF_RETURN_DONE(funcctx);
 
@@ -789,6 +793,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     retval = run_user_function(function_decl->func_oid, 0, CALL_NORMAL, arglist,
                                function_decl->num_input_args, nullmap,
                                (void *)output);
+    pldotnet_CheckManagedResult(retval);
 
     if (nullmap) pfree(nullmap);  // no longer needed
     if (arglist) pfree(arglist);  // no longer needed
@@ -845,6 +850,12 @@ static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
         return decl;
     }
 
+    /* Never evict a running function or an active SRF iterator. */
+    if (!entry && !is_inline &&
+        hash_get_num_entries(procedures) >= pldotnet_max_cached_functions)
+        ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                        errmsg("PL/C# function cache is full"),
+                        errhint("Reconnect or increase pldotnet.max_cached_functions.")));
     if (entry) hash_search(procedures, &oid, HASH_REMOVE, NULL);
     if (!pldotnet_BuildFunctionDecl(oid, fcinfo, proc, is_inline, validation, decl))
         elog(ERROR, "pldotnet: failed to compile function %u", oid);

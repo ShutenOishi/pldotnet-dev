@@ -35,6 +35,7 @@ psql("-c", """BEGIN;
     ROLLBACK""")
 psql("-f", "tests/smoke.sql")
 psql("-f", "tests/efcore.sql")
+psql("-f", "tests/robustness.sql")
 psql("-f", "tests/resources.sql")
 psql("-c", """CREATE TABLE automated_test_results
               (id serial PRIMARY KEY, feature text, test_name text, result boolean)""")

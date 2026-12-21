@@ -1,0 +1,123 @@
+\set ON_ERROR_STOP on
+CREATE OR REPLACE FUNCTION managed_wait(mode int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    if (mode == 3)
+    {
+        using var cancel = new NpgsqlCommand("SELECT pg_cancel_backend(pg_backend_pid())");
+        cancel.ExecuteScalar();
+    }
+    if (mode is 1 or 3)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start).TotalSeconds < 5)
+        {
+            Thread.Sleep(1);
+            Spi.ThrowIfCancellationRequested();
+        }
+    }
+    if (mode == 2)
+    {
+        using var cmd = new NpgsqlCommand("SELECT 1 FROM pg_sleep(5)");
+        try { cmd.ExecuteScalar(); }
+        catch (PostgresException e) when (e.SqlState == "57014") { return -1; }
+    }
+    return 42;
+$$;
+SELECT managed_wait(0);
+SET statement_timeout = '250ms';
+DO $test$
+BEGIN
+    PERFORM managed_wait(1);
+    RAISE EXCEPTION 'missed managed timeout';
+EXCEPTION WHEN query_canceled THEN
+    RAISE NOTICE 'PASS managed statement timeout 57014';
+END
+$test$;
+DO $test$
+BEGIN
+    PERFORM managed_wait(2);
+    RAISE EXCEPTION 'SPI swallowed timeout';
+EXCEPTION WHEN query_canceled THEN
+    RAISE NOTICE 'PASS SPI timeout 57014';
+END
+$test$;
+RESET statement_timeout;
+DO $test$
+BEGIN
+    PERFORM managed_wait(3);
+    RAISE EXCEPTION 'missed cancel';
+EXCEPTION WHEN query_canceled THEN
+    RAISE NOTICE 'PASS user cancellation 57014';
+END
+$test$;
+
+BEGIN;
+CREATE TEMP TABLE err_probe (id integer CONSTRAINT probe_key PRIMARY KEY);
+INSERT INTO err_probe VALUES (1);
+CREATE FUNCTION test_limits() RETURNS int LANGUAGE plcsharp AS $$
+    using var duplicate = new NpgsqlCommand("INSERT INTO err_probe VALUES (1)");
+    try { duplicate.ExecuteNonQuery(); }
+    catch (PostgresException e) when (e.SqlState == "23505" && e.TableName == "err_probe"
+        && e.ConstraintName == "probe_key" && e.Detail != null)
+    {
+        using var many = new NpgsqlCommand("INSERT INTO err_probe VALUES (2),(3),(4) RETURNING id");
+        try { many.ExecuteNonQuery(); }
+        catch (PostgresException limit) when (limit.SqlState == "54000")
+        {
+            using var c = new NpgsqlCommand("SELECT count(*)::int FROM err_probe");
+            return (int)c.ExecuteScalar()!;
+        }
+    }
+    return -1;
+$$;
+SET LOCAL pldotnet.max_spi_rows = 2;
+DO $test$
+BEGIN
+    IF test_limits() IS DISTINCT FROM 1 OR managed_wait(0) <> 42 THEN
+        RAISE EXCEPTION 'failed error recovery or row limit';
+    END IF;
+    RAISE NOTICE 'PASS structured constraint error, row limit and rollback';
+END
+$test$;
+CREATE FUNCTION test_error() RETURNS int LANGUAGE plcsharp AS $$
+    using var cmd = new NpgsqlCommand("SELECT 1/0");
+    return (int)cmd.ExecuteScalar()!;
+$$;
+DO $test$
+BEGIN
+    PERFORM test_error();
+    RAISE EXCEPTION 'missing division error';
+EXCEPTION WHEN division_by_zero THEN
+    RAISE NOTICE 'PASS uncaught SPI SQLSTATE 22012';
+END
+$test$;
+
+CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$
+    return s;
+$$;
+DO $test$
+BEGIN
+    IF test_pooled(repeat('世界', 5000)) IS DISTINCT FROM repeat('世界', 5000)
+       OR test_pooled('') IS DISTINCT FROM '' THEN
+        RAISE EXCEPTION 'UTF-8 conversion failed';
+    END IF;
+END
+$test$;
+DO $$
+    bool blocked = Task.Run(() =>
+    {
+        try { using var c = new SpiConnection(); c.Open(); return false; }
+        catch (InvalidOperationException) { return true; }
+    }).GetAwaiter().GetResult();
+    if (!blocked) throw new Exception("SPI accepted a worker thread");
+    Elog.Notice("PASS backend thread restriction");
+$$ LANGUAGE plcsharp;
+SET LOCAL pldotnet.max_cached_functions = 1;
+DO $test$
+BEGIN
+    EXECUTE 'CREATE FUNCTION over_limit() RETURNS int LANGUAGE plcsharp AS ''return 1;''';
+    RAISE EXCEPTION 'cache limit ignored';
+EXCEPTION WHEN program_limit_exceeded THEN
+    RAISE NOTICE 'PASS cache limit';
+END
+$test$;
+ROLLBACK;

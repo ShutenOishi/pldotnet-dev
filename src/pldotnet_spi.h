@@ -33,7 +33,7 @@ extern PGDLLEXPORT SPITupleTable *pldotnet_SPIExecute(
     const char *sql, int count, Oid *types, Datum *values, const char *nulls,
     uint64 *processed, ErrorData **error);
 extern PGDLLEXPORT void pldotnet_SPIEndTransaction(bool commit, ErrorData **error);
-extern PGDLLEXPORT const char *pldotnet_SPIError(ErrorData *error, const char **state);
+extern PGDLLEXPORT const char *pldotnet_SPIError(ErrorData *error, const char **fields, int *position, int *internal_position, int *line);
 extern PGDLLEXPORT void pldotnet_FreeErrorData(ErrorData *error);
 extern PGDLLEXPORT int pldotnet_GetTableColumnNumber(SPITupleTable *table);
 extern PGDLLEXPORT void pldotnet_GetColProps(SPITupleTable *table, Oid *types, char **names);
@@ -42,5 +42,10 @@ extern PGDLLEXPORT void pldotnet_FreeTable(SPITupleTable *table);
 
 extern PGDLLEXPORT void *pldotnet_SPIBeginSave(ErrorData **error);
 extern PGDLLEXPORT void pldotnet_SPIEndSave(void *token, bool success, ErrorData **error);
+
+extern int pldotnet_max_spi_rows;
+extern PGDLLEXPORT bool pldotnet_CancelPending(void);
+extern PGDLLEXPORT int pldotnet_ManagedError(const char *state, const char *message);
+extern void pldotnet_CheckManagedResult(int result);
 
 #endif

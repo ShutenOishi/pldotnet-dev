@@ -254,8 +254,7 @@ namespace PlDotNET
             }
             catch (Exception e)
             {
-                Elog.Warning($"{e.GetType().Name}: {e.Message}");
-                return (int)ReturnMode.Error;
+                return Spi.Report(e);
             }
         }
 
@@ -284,8 +283,7 @@ namespace PlDotNET
                 }
                 catch (Exception e)
                 {
-                    Elog.Warning($"{e.GetType().Name}: {e.Message}");
-                    return (int)ReturnMode.Error;
+                    return Spi.Report(e);
                 }
             }
 
