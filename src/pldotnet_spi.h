@@ -40,4 +40,7 @@ extern PGDLLEXPORT void pldotnet_GetColProps(SPITupleTable *table, Oid *types, c
 extern PGDLLEXPORT void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls);
 extern PGDLLEXPORT void pldotnet_FreeTable(SPITupleTable *table);
 
+extern PGDLLEXPORT void *pldotnet_SPIBeginSave(ErrorData **error);
+extern PGDLLEXPORT void pldotnet_SPIEndSave(void *token, bool success, ErrorData **error);
+
 #endif

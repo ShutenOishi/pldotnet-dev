@@ -842,11 +842,16 @@ namespace PlDotNET
             string aux = this.SupportNullInput ? "?" : string.Empty;
             List<string> parameters = new List<string>();
 
+            // A dedicated marker allows inline entity and context declarations
+            // alongside a normal function body without escaping the template.
+            string[] parts = this.FuncBody.Split("\n// plcsharp-members", 2, StringSplitOptions.None);
+            string members = parts.Length == 2 ? parts[1] : string.Empty;
+
             // for Set-Returning Functions, we create a C# generator
             if (this.IsTrigger)
             {
                 sb.Append($"public static ReturnMode {this.FuncName}(TriggerData tg");
-                sb.Append($") {{\n#line 1\n{this.FuncBody}\n}}");
+                sb.Append($") {{\n#line 1\n{parts[0]}\n}}\n{members}");
                 return sb.ToString();
             }
 
@@ -878,7 +883,7 @@ namespace PlDotNET
 
             sb.Append(string.Join(", ", parameters));
 
-            sb.Append($") {{\n#line 1\n{this.FuncBody}\n}}");
+            sb.Append($") {{\n#line 1\n{parts[0]}\n}}\n{members}");
             return sb.ToString();
         }
 

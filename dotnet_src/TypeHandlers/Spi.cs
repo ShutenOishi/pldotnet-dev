@@ -92,6 +92,26 @@ public static class Spi
         }
     }
 
+    [DllImport("pldotnet")]
+    private static extern IntPtr pldotnet_SPIBeginSave(out IntPtr error);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_SPIEndSave(IntPtr token, [MarshalAs(UnmanagedType.I1)] bool success, out IntPtr error);
+
+    internal static IntPtr BeginSave()
+    {
+        CheckSession();
+        IntPtr token = pldotnet_SPIBeginSave(out IntPtr error);
+        ThrowIfError(error);
+        return token;
+    }
+
+    internal static void EndSave(IntPtr token, bool success)
+    {
+        pldotnet_SPIEndSave(token, success, out IntPtr error);
+        ThrowIfError(error);
+    }
+
     internal static void EndTransaction(bool commit)
     {
         CheckSession();

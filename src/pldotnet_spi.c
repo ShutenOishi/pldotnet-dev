@@ -109,3 +109,56 @@ void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls) 
 }
 
 void pldotnet_FreeTable(SPITupleTable *table) { SPI_freetuptable(table); }
+
+/* One extra nesting level around a whole EF SaveChanges. Keep the token
+ * and all ErrorData in the parent context until C# has handled the result. */
+typedef struct SpiSaveScope {
+    MemoryContext caller;
+    ResourceOwner owner;
+} SpiSaveScope;
+
+void *pldotnet_SPIBeginSave(ErrorData **error) {
+    SpiSaveScope *scope = palloc(sizeof(*scope));
+
+    scope->caller = CurrentMemoryContext;
+    scope->owner = CurrentResourceOwner;
+    *error = NULL;
+    PG_TRY();
+    {
+        BeginInternalSubTransaction(NULL);
+    }
+    PG_CATCH();
+    {
+        MemoryContextSwitchTo(scope->caller);
+        *error = CopyErrorData();
+        FlushErrorState();
+        CurrentResourceOwner = scope->owner;
+    }
+    PG_END_TRY();
+    return scope;
+}
+
+void pldotnet_SPIEndSave(void *token, bool success, ErrorData **error) {
+    SpiSaveScope *scope = token;
+
+    *error = NULL;
+    PG_TRY();
+    {
+        if (success)
+            ReleaseCurrentSubTransaction();
+        else
+            RollbackAndReleaseCurrentSubTransaction();
+    }
+    PG_CATCH();
+    {
+        MemoryContextSwitchTo(scope->caller);
+        *error = CopyErrorData();
+        FlushErrorState();
+        if (success)
+            RollbackAndReleaseCurrentSubTransaction();
+    }
+    PG_END_TRY();
+    MemoryContextSwitchTo(scope->caller);
+    CurrentResourceOwner = scope->owner;
+    pfree(scope);
+}

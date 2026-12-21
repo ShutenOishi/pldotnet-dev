@@ -512,6 +512,14 @@ namespace PlDotNET
             trustedAssembliesPaths.Add(typeof(Elog).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(NullLoggerFactory).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(NpgsqlCommand).Assembly.Location);
+            string[] efAssemblies =
+            [
+                "Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Abstractions",
+                "Microsoft.EntityFrameworkCore.Relational", "Npgsql.EntityFrameworkCore.PostgreSQL",
+                "Microsoft.Extensions.DependencyInjection.Abstractions",
+                "Microsoft.Extensions.Options", "Microsoft.Extensions.Caching.Abstractions",
+            ];
+            trustedAssembliesPaths.AddRange(efAssemblies.Select(n => Path.Combine(AssemblyDirectory, n + ".dll")).Where(File.Exists));
 
             var neededAssemblies = new[]
             {
@@ -530,6 +538,10 @@ namespace PlDotNET
                 "System.Globalization",
                 "System.Linq",
                 "System.Linq.Expressions",
+                "System.ComponentModel.Annotations",
+                "System.Diagnostics.Process",
+                "System.Threading",
+                "System.Threading.Tasks",
                 "System.Net.NetworkInformation",
                 "System.Net.Primitives",
                 "System.Private.CoreLib",
@@ -544,7 +556,7 @@ namespace PlDotNET
             };
 
             return trustedAssembliesPaths
-                .Where(p => neededAssemblies.Contains(Path.GetFileNameWithoutExtension(p)))
+                .Where(p => neededAssemblies.Contains(Path.GetFileNameWithoutExtension(p)) || efAssemblies.Contains(Path.GetFileNameWithoutExtension(p)))
                 .Distinct()
                 .Select(p => MetadataReference.CreateFromFile(p))
                 .ToArray();
