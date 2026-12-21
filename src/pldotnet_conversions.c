@@ -671,8 +671,7 @@ Datum pldotnet_CreateDatumInet(int32_t length, unsigned char *bytes,
 }
 
 Datum pldotnet_CreateDatumMoney(int64_t value) {
-    Datum new_m = CashGetDatum(value);
-    return CashGetDatum(new_m);
+    return CashGetDatum(value);
 }
 
 Datum pldotnet_CreateDatumVarBit(int32_t len, uint8 *dat) {
@@ -680,7 +679,7 @@ Datum pldotnet_CreateDatumVarBit(int32_t len, uint8 *dat) {
     VarBit *new_vb = (VarBit *)palloc(size);
     SET_VARSIZE(new_vb, size);
     new_vb->bit_len = len;
-    for (int32_t i = 0; i < len; i++) new_vb->bit_dat[i] = dat[i];
+    if (len > 0) memcpy(new_vb->bit_dat, dat, VARBITBYTES(new_vb));
     return VarBitPGetDatum(new_vb);
 }
 

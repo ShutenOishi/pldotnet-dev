@@ -17,6 +17,14 @@ CREATE FUNCTION smoke_squares(integer) RETURNS SETOF integer AS $$
         yield return i * i;
 $$ LANGUAGE plcsharp STRICT;
 
+CREATE FUNCTION smoke_time(t timestamp) RETURNS timestamp AS $$
+    return t.AddSeconds(1);
+$$ LANGUAGE plcsharp STRICT;
+
+CREATE FUNCTION smoke_bits(b varbit) RETURNS varbit AS $$
+    return b.Not();
+$$ LANGUAGE plcsharp STRICT;
+
 -- Both the table and its uncommitted rows are visible only to this session.
 BEGIN;
 CREATE TEMP TABLE probe (amount integer);
@@ -81,6 +89,11 @@ BEGIN
         RAISE EXCEPTION 'scalar or null handling failed';
     END IF;
     RAISE NOTICE 'PASS scalar = %, NULL propagated', scalar_result;
+    IF smoke_time('2050-01-01') IS DISTINCT FROM timestamp '2050-01-01 00:00:01' OR
+       smoke_bits(B'1001110001000') IS DISTINCT FROM B'0110001110111' THEN
+        RAISE EXCEPTION 'timestamp or bit string round trip failed';
+    END IF;
+    RAISE NOTICE 'PASS 64-bit timestamp and 13-bit varbit';
     IF squares IS DISTINCT FROM ARRAY[1,4,9] THEN
         RAISE EXCEPTION 'incorrect SRF output %', squares;
     END IF;
