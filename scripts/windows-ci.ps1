@@ -3,6 +3,8 @@
 param(
     [string] $WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "pldotnet-$([guid]::NewGuid())"),
     [int] $Port = 55432,
+    [ValidateSet('10', '11')]
+    [string] $Runtime = '11',
     [ValidateSet('All', 'Build', 'Test')]
     [string] $Phase = 'All'
 )
@@ -26,6 +28,8 @@ $serverLog = Join-Path $logs 'postgres.log'
 $env:DOTNET_ROOT = Split-Path (Get-Command dotnet.exe).Source -Parent
 $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
 $env:PGCLIENTENCODING = 'UTF8'
+$env:PLDOTNET_RUNTIME = $Runtime
+$env:PYTHONUTF8 = '1'
 $env:PATH = "$bin;$env:PATH"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
@@ -55,7 +59,12 @@ function Build-Extension {
     Invoke-Logged 'build' 'cmake.exe' @('-S', $repo, '-B', $build, '-A', 'x64',
         "-DPGROOT=$pg", "-DDOTNET_ROOT=$env:DOTNET_ROOT")
     Invoke-Logged 'build' 'cmake.exe' @('--build', $build, '--config', 'Release', '--parallel')
-    Invoke-Logged 'build' 'cmake.exe' @('--install', $build, '--config', 'Release', '--prefix', $pg)
+    $stage = Join-Path $WorkDir 'stage'
+    Invoke-Logged 'build' 'cmake.exe' @('--install', $build, '--config', 'Release', '--prefix', $stage)
+    Copy-Item LICENSE,NOTICE -Destination $stage
+    $package = Join-Path $logs 'pldotnet-win-x64.zip'
+    Compress-Archive -Path "$stage\*" -DestinationPath $package -Force
+    Expand-Archive -Path $package -DestinationPath $pg -Force
     Invoke-Logged 'versions' 'dotnet.exe' @('list', 'dotnet_src/PlDotNET.csproj', 'package', '--include-transitive', '--no-restore')
 }
 
@@ -79,8 +88,11 @@ function Test-Extension {
         finally {
             $process.Dispose()
         }
-        Invoke-Logged 'smoke' "$bin\psql.exe" @('-X', '-w', '-h', '127.0.0.1', '-p', "$Port",
-            '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', 'tests/smoke.sql')
+        $env:PGHOST = '127.0.0.1'
+        $env:PGPORT = "$Port"
+        $env:PGUSER = 'postgres'
+        $env:PGDATABASE = 'postgres'
+        Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime)
     }
     finally {
         if (Test-Path "$data\postmaster.pid") {

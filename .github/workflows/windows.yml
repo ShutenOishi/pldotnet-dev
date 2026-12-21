@@ -1,8 +1,8 @@
-name: Windows PG19
+name: PL-CSharp PG19
 
 on:
   push:
-    branches: [windows-support]
+    branches: [modernize-efcore]
   workflow_dispatch:
 
 permissions:
@@ -10,32 +10,47 @@ permissions:
 
 jobs:
   verify:
-    name: MSVC x64 / PostgreSQL 19 / .NET 11
-    runs-on: windows-latest
-    timeout-minutes: 20
+    name: ${{ matrix.os }} / PG19 / .NET ${{ matrix.runtime }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+        runtime: ['10', '11']
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
+      PLDOTNET_RUNTIME: ${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '11.0.101'
+          dotnet-version: |
+            10.0.x
+            11.0.101
       - name: Download EDB, build and install
+        if: runner.os == 'Windows'
         shell: pwsh
-        timeout-minutes: 10
-        run: ./scripts/windows-ci.ps1 -Phase Build -WorkDir "$env:RUNNER_TEMP\pldotnet"
-      - name: Initialize PostgreSQL and test plcsharp
+        timeout-minutes: 12
+        run: ./scripts/windows-ci.ps1 -Phase Build -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet"
+      - name: Test Windows PG19
+        if: runner.os == 'Windows'
         shell: pwsh
-        timeout-minutes: 5
-        run: ./scripts/windows-ci.ps1 -Phase Test -WorkDir "$env:RUNNER_TEMP\pldotnet"
+        run: ./scripts/windows-ci.ps1 -Phase Test -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet"
+      - name: Build and test Linux PG19
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex libxml2-dev libicu-dev zlib1g-dev
+          ./scripts/linux-ci.sh
       - name: Preserve build, cluster and test logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: windows-pg19-logs
-          path: logs/*.log
+          name: pg19-${{ matrix.os }}-net${{ matrix.runtime }}
+          path: logs/
           if-no-files-found: warn
           retention-days: 14

@@ -106,7 +106,7 @@ FROM data1;
 ----------------------------------------
 -- Fourth, string input/output tests
 -- (string is an object type, not a struct type)
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
 
 CREATE OR REPLACE FUNCTION ten_items(arg text)
 RETURNS SETOF text AS
@@ -125,5 +125,5 @@ INSERT INTO automated_test_results (FEATURE, TEST_NAME, RESULT)
 SELECT
     'c#-srf-strings',
     'string-checksum-1',
-    encode(digest(concatenated_items, 'sha256'), 'hex') = '94091910bae126a50dfb041cd9e9a44efd716c77185628b3bce7a5965a207555'
+    encode(sha256(convert_to(concatenated_items, 'UTF8')), 'hex') = '94091910bae126a50dfb041cd9e9a44efd716c77185628b3bce7a5965a207555'
 FROM aggregated;

@@ -2,6 +2,11 @@
 \encoding UTF8
 SELECT version();
 CREATE EXTENSION pldotnet;
+\if :{?runtime}
+\else
+\set runtime 11
+\endif
+SELECT set_config('smoke.runtime', :'runtime', false);
 
 CREATE FUNCTION smoke_versions() RETURNS text AS $$
     return $".NET {Environment.Version}, Npgsql {typeof(NpgsqlParameter).Assembly.GetName().Version}";
@@ -82,7 +87,8 @@ DECLARE
     recovery integer := smoke_recovery();
 BEGIN
     IF current_setting('server_version_num')::int / 10000 <> 19 OR
-       smoke_versions() NOT LIKE '.NET 11.%, Npgsql 11.0.0.%' THEN
+       smoke_versions() NOT LIKE format('.NET %s.%%, Npgsql %s.%%',
+           current_setting('smoke.runtime'), current_setting('smoke.runtime')) THEN
         RAISE EXCEPTION 'unexpected runtime versions';
     END IF;
     IF scalar_result IS DISTINCT FROM 42 OR smoke_add(NULL, 1) IS NOT NULL THEN
