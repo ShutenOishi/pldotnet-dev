@@ -15,8 +15,6 @@ namespace PlDotNET.UserSpace
 {
     public static class UserHandler
     {
-        // $fsharp_wrapper_for_inout$
-
         // $handler_objects$
 
         // $srf_cache$

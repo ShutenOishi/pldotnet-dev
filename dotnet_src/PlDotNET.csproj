@@ -4,8 +4,6 @@
     <TargetFramework>net6.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- Uncomment the next line to enable FSharp Service Compiler in the build -->
-    <!-- <DefineConstants>ENABLE_FCS</DefineConstants> -->
   </PropertyGroup>
 
    <ItemGroup>
@@ -13,10 +11,6 @@
     <Compile Remove="Common\**" />
     <EmbeddedResource Remove="Common\**" />
     <None Remove="Common\**" />
-    <Content Remove="FSharp\**" />
-    <Compile Remove="FSharp\**" />
-    <EmbeddedResource Remove="FSharp\**" />
-    <None Remove="FSharp\**" />
     <Content Remove="npgsql\**" />
     <Compile Remove="npgsql\**" />
     <EmbeddedResource Remove="npgsql\**" />
@@ -44,10 +38,6 @@
   <ItemGroup>
     <ProjectReference Include="npgsql\src\Npgsql\Npgsql.csproj" />
     <ProjectReference Include="npgsql\test\Npgsql.Tests\Npgsql.Tests.csproj" />
-  </ItemGroup>
-
-  <ItemGroup Condition="$(DefineConstants.Contains('ENABLE_FCS'))">
-    <ProjectReference Include="FSharp\PlDotNET.FSharp.fsproj" />
   </ItemGroup>
 
 </Project>

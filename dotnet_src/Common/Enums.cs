@@ -17,27 +17,6 @@ using System;
 namespace PlDotNET.Common
 {
     /// <summary>
-    /// Represents the supported .NET programming languages in the PlDotNET context.
-    /// </summary>
-    public enum DotNETLanguage : ushort
-    {
-        /// <summary>
-        /// Represents the C# language.
-        /// </summary>
-        CSharp,
-
-        /// <summary>
-        /// Represents the F# language.
-        /// </summary>
-        FSharp,
-
-        /// <summary>
-        /// Represents the Visual Basic language.
-        /// </summary>
-        VisualBasic,
-    }
-
-    /// <summary>
     /// Defines the modes of function calls in the PlDotNET system.
     /// </summary>
     public enum CallMode : int

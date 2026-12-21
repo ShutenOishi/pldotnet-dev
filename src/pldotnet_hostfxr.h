@@ -79,7 +79,7 @@ typedef int(CORECLR_DELEGATE_CALLTYPE *compile_user_fn)(
     uint32_t functionId, char *func_name, uint32_t func_ret_type, bool retset,
     bool is_trigger, char *func_param_names, uint32_t *func_param_types,
     char *param_modes, int num_output_values, char *func_body,
-    bool support_null_input, char *dotnet_language);
+    bool support_null_input);
 
 /**
  * @brief A function pointer that references Engine.RunUserFunction().

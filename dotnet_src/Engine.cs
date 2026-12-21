@@ -36,10 +36,6 @@ using NUnit.Framework;
 using PlDotNET.Common;
 using PlDotNET.Handler;
 
-#if ENABLE_FCS
-using PlDotNET.FSharp;
-#endif
-
 namespace PlDotNET
 {
     public struct CachedFunction
@@ -50,7 +46,6 @@ namespace PlDotNET
         public bool SupportNullInput;
         public Func<List<IntPtr>, IntPtr, ulong, int, bool[], int> UserProcedure;
         public AssemblyLoadContext UserAssemblyLoadContext;
-        public DotNETLanguage Language;
     }
 
     public struct CachedTrigger
@@ -60,7 +55,6 @@ namespace PlDotNET
         public string FunctionName;
         public Func<IntPtr, IntPtr, string, string, string, string, int, string, string, string[], int> UserProcedure;
         public AssemblyLoadContext UserAssemblyLoadContext;
-        public DotNETLanguage Language;
     }
 
     public static class Engine
@@ -70,8 +64,6 @@ namespace PlDotNET
         public static bool PrintSourceCode = false;
 
         public static bool SaveSourceCode = true;
-
-        public static bool CompileFSharpWithFCS = false;
 
         public static int VerboseLevel = 0;
 
@@ -93,8 +85,7 @@ namespace PlDotNET
             byte* paramModes,
             int num_output_values,
             IntPtr body,
-            [MarshalAs(UnmanagedType.I1)] bool supportNullInput,
-            IntPtr dotnetLanguage);
+            [MarshalAs(UnmanagedType.I1)] bool supportNullInput);
 
         public unsafe delegate int DelRunUserFunction(
             uint functionId,
@@ -146,10 +137,6 @@ namespace PlDotNET
             trustedAssembliesPaths.Add(typeof(NullLoggerFactory).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(NpgsqlCommand).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(CommandTests).Assembly.Location);
-
-            #if ENABLE_FCS
-            trustedAssembliesPaths.Add(typeof(Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo).Assembly.Location);
-            #endif
 
             var neededAssemblies = new[]
             {
@@ -245,8 +232,7 @@ namespace PlDotNET
                 byte* paramModes,
                 int num_output_values,
                 IntPtr body,
-                [MarshalAs(UnmanagedType.I1)] bool supportNullInput,
-                IntPtr language)
+                [MarshalAs(UnmanagedType.I1)] bool supportNullInput)
         {
             // User function Data
             string funcName = Marshal.PtrToStringAuto(name);
@@ -280,95 +266,21 @@ namespace PlDotNET
             // The syntax for that is 'UserAssembly.dll:UserNamespace.UserClass!FunctionName'
             bool useUserAssembly = ValidateUserAssembly(funcBody);
 
-            // The language name (just csharp or fsharp for now)
-            string plLanguage = Marshal.PtrToStringAuto(language);
-            DotNETLanguage dotnetLanguage = plLanguage == "csharp" ? DotNETLanguage.CSharp : DotNETLanguage.FSharp;
-
             // The pldotnet creates a UserHandler for each function/trigger/procedure.
             // The UserHandler is responsible for getting data out of postgres and
             // converting it to the dotnet/NPGSQL form for inputs to the function, and
             // then performing the reverse procedure for the function's outputs.
-            // The UserHandler is always implemented in C#, although we previously
-            // implemented F# UserHandlers for F# functions; that code is mostly
-            // disabled, and we are inclined to remove it in the future.
-            //
             // If the source code for the function(etc) is passed from SQL, then
             // pldotnet also creates the UserFunction, which wraps that code in
             // the necessary template for it to be compiled. Alternatively,
             // if a DLL is passed, then pldotnet simply links to that DLL
             // and does not create a UserFunction.
             //
-            // For C#, compilation of the UserFunction is achieved using Roslyn.
-            // For F#, compilation is done either with F# Compiler Services ("FCS"),
-            // or externally via dotnet build; the external build is the default
-            // for F# because of typing and linkage issues with FCS-generated code.string.Empty, userHandlerCode = string.Empty;
             string userFunctionCode = string.Empty, userHandlerCode = string.Empty;
             MemoryStream memUserFunction, memUserHandler;
 
-            if (!useUserAssembly && dotnetLanguage == DotNETLanguage.FSharp)
-            {
-                CodeGenerator fs_dcg = new FSharpCodeGenerator(
-                                        funcName,
-                                        returnTypeId,
-                                        retset,
-                                        is_trigger,
-                                        paramNameArray,
-                                        paramTypeArray,
-                                        paramModeArray,
-                                        num_output_values,
-                                        funcBody,
-                                        supportNullInput || Engine.AlwaysNullable);
-
-                /// Create the F# UserFunction source code
-                userFunctionCode = fs_dcg.BuildUserFunctionSourceCode();
-
-                /// The path to the F# UserFunction assembly
-                string userFunctionDll = string.Empty;
-
-                /// Compile the F# UserFunction and assign the assembly path to the userFunctionDll variable
-                if (!CompileFSharpWithFCS)
-                {
-                    DotNetProjectBuilder dfp = new (
-                                                    "@PLDOTNET_TEMPLATE_DIR/UserFunctionProject.tfsproj",
-                                                    Engine.PathToTemporaryFiles,
-                                                    $"FSharpUserFunctionTemplate_{functionId}",
-                                                    DotNETLanguage.FSharp);
-
-                    // TODO Set verbose depending on PL.NET logging config
-                    dfp.SetVerboseLevel(VerboseLevel);
-                    userFunctionDll = dfp.BuildAndGenDLL(userFunctionCode);
-                }
-                else
-                {
-                    #if ENABLE_FCS
-                    List<string> extraAssemblies = new ()
-                    {
-                        typeof(NpgsqlPoint).Assembly.Location,
-                        typeof(Elog).Assembly.Location,
-                        typeof(OutputResult).Assembly.Location,
-                        typeof(NpgsqlCommand).Assembly.Location,
-                        typeof(FSharpCompiler).Assembly.Location,
-                        typeof(System.ComponentModel.Component).Assembly.Location,
-                    };
-                    userFunctionDll = FSharpCompiler.CompileFSharpSourceCodeAsDLL(functionId, Engine.PathToTemporaryFiles, userFunctionCode, extraAssemblies.ToArray());
-                    #else
-                    throw new SystemException("FSharp Compiler Service is not enabled in this build");
-                    #endif
-                }
-
-                if (userFunctionDll == string.Empty)
-                {
-                    return 1;
-                }
-
-                /// Update function body and set the user assembly flag to true, so PL.NET will handle the F# function as a user assembly
-                funcBody = $"{userFunctionDll}:PlDotNET.UserSpace.UserFunction!{funcName}";
-                useUserAssembly = true;
-            }
-
             try
             {
-                // The CodeGenerator object that creates the dynamic codes according to the language (C# or F#)
                 CodeGenerator dcg = new CSharpCodeGenerator(
                             funcName,
                             returnTypeId,
@@ -379,9 +291,7 @@ namespace PlDotNET
                             paramModeArray,
                             num_output_values,
                             funcBody,
-                            supportNullInput || Engine.AlwaysNullable,
-                            CompileFSharpWithFCS, // Used to generate a UserHandler compatible with FCS DLL
-                            dotnetLanguage == DotNETLanguage.FSharp); // Used to perform changes in the UserHandler code for F# language
+                            supportNullInput || Engine.AlwaysNullable);
 
                 // Create the UserFunction source code if the user does not provide an assembly
                 // If it is using an already built assembly, the source code is the assembly path in the required format
@@ -425,10 +335,10 @@ namespace PlDotNET
             try
             {
                 // Compile the UserFunction source code, if necessary, and copy the assembly to a MemoryStream object
-                memUserFunction = CreateMemoryStreamForUserFunctionCode(dotnetLanguage, functionId, useUserAssembly, userFunctionCode);
+                memUserFunction = CreateMemoryStreamForUserFunctionCode(functionId, useUserAssembly, userFunctionCode);
 
                 // Compile the UserHandler source code and then copy the assembly to a MemoryStream object
-                memUserHandler = CreateMemoryStreamForUserHandlerCode(DotNETLanguage.CSharp, functionId, funcName, userHandlerCode, memUserFunction);
+                memUserHandler = CreateMemoryStreamForUserHandlerCode(functionId, funcName, userHandlerCode, memUserFunction);
             }
             catch (Exception e)
             {
@@ -445,8 +355,6 @@ namespace PlDotNET
             _ = userAlc.LoadFromAssemblyPath(typeof(OutputResult).Assembly.Location); // PlDotNET.Handlers Assembly
             _ = userAlc.LoadFromAssemblyPath(typeof(CommandTests).Assembly.Location); // Npgsql.Tests Assembly
             _ = userAlc.LoadFromAssemblyPath(typeof(NUnitAttribute).Assembly.Location); // MonoTouch.NUnitLite Assembly
-            _ = dotnetLanguage == DotNETLanguage.FSharp ?
-                userAlc.LoadFromAssemblyPath(typeof(Microsoft.FSharp.Core.FSharpOption<>).Assembly.Location) : null; // FSharp.Core
             _ = userAlc.LoadFromStream(new MemoryStream(memUserFunction.GetBuffer())); // UserFunction Assembly
             Assembly userHandlerAssembly = userAlc.LoadFromStream(new MemoryStream(memUserHandler.GetBuffer())); // UserHandler Assembly
 
@@ -460,7 +368,6 @@ namespace PlDotNET
                     FunctionName = funcName,
                     UserAssemblyLoadContext = userAlc,
                     UserProcedure = GetDirectTDelegate(userHandlerAssembly),
-                    Language = dotnetLanguage,
                 };
 
                 // Add the CachedTFunction in the dictionary where the key is the function Id
@@ -477,7 +384,6 @@ namespace PlDotNET
                     SupportNullInput = supportNullInput,
                     UserAssemblyLoadContext = userAlc,
                     UserProcedure = GetDirectDelegate(userHandlerAssembly),
-                    Language = dotnetLanguage,
                 };
 
                 // Add the CachedFunction in the dictionary where the key is the function Id
@@ -496,20 +402,17 @@ namespace PlDotNET
         /// <returns>
         /// Returns a memory stream object with the compiled UserFunction code.
         /// </returns>
-        public static MemoryStream CreateMemoryStreamForUserFunctionCode(DotNETLanguage language, uint functionId, bool useUserAssembly, string userFunctionCode)
+        public static MemoryStream CreateMemoryStreamForUserFunctionCode(uint functionId, bool useUserAssembly, string userFunctionCode)
         {
             MemoryStream memUserFunction = new ();
             if (!useUserAssembly)
             {
-                if (language == DotNETLanguage.CSharp)
-                {
-                    var compileResultUserFunction = CompileSourceCode(userFunctionCode, memUserFunction, $"UserFunction_{functionId}");
+                var compileResultUserFunction = CompileSourceCode(userFunctionCode, memUserFunction, $"UserFunction_{functionId}");
 
-                    // Verify that the C# code for UserFunction compiled correctly
-                    if (!compileResultUserFunction.Success)
-                    {
-                        throw new SystemException("PL.NET could not compile the generated C# code.");
-                    }
+                // Verify that the C# code for UserFunction compiled correctly
+                if (!compileResultUserFunction.Success)
+                {
+                    throw new SystemException("PL.NET could not compile the generated C# code.");
                 }
             }
             else
@@ -528,30 +431,9 @@ namespace PlDotNET
         /// <returns>
         /// Returns a memory stream object with the compiled UserHandler code.
         /// </returns>
-        public static MemoryStream CreateMemoryStreamForUserHandlerCode(DotNETLanguage language, uint functionId, string functionName, string userHandlerCode, MemoryStream assemblyToInclude)
+        public static MemoryStream CreateMemoryStreamForUserHandlerCode(uint functionId, string functionName, string userHandlerCode, MemoryStream assemblyToInclude)
         {
             MemoryStream memUserHandler = new ();
-            #if ENABLE_FCS
-            if (language == DotNETLanguage.FSharp)
-            {
-                List<string> extraAssemblies = new ()
-                {
-                    typeof(NpgsqlPoint).Assembly.Location,
-                    typeof(Elog).Assembly.Location,
-                    typeof(OutputResult).Assembly.Location,
-                    typeof(NpgsqlCommand).Assembly.Location,
-                    typeof(FSharpCompiler).Assembly.Location,
-                    typeof(System.ComponentModel.Component).Assembly.Location,
-                };
-                return FSharpCompiler.CompileFSharpSourceCode(functionId, Engine.PathToTemporaryFiles, userHandlerCode, extraAssemblies.ToArray());
-            }
-            #else
-            if (language == DotNETLanguage.FSharp)
-            {
-                throw new SystemException("FSharp Compiler Service is not enabled in this build");
-            }
-            #endif
-
             var compileResultUserHandler = Engine.CompileSourceCode(userHandlerCode, memUserHandler, $"UserHandler_{functionId}", assemblyToInclude);
 
             // Verify that the C# code for UserHandler compiled correctly
@@ -856,7 +738,6 @@ namespace PlDotNET
         /// <summary>
         /// Check the access of the specified directories.
         /// </summary>
-        /// <param name="language">The language of the source code.</param>
         /// <exception cref="SystemException">Thrown if the source code directory or the temporary files directory does not have a mode of 0700.</exception>
         public static void CheckDirectoriesAccess()
         {

@@ -1,3 +1,5 @@
+> **Historical upstream instructions.** For this C# verification branch, follow [Windows support](docs/windows-support.md).
+
 # 1. Installation Guide
 
 This guide provides quick instructions for installing pldotnet

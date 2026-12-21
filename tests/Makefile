@@ -17,7 +17,6 @@ pre-tests-script:
 
 post-tests-script:
 	cd $(CURRENT_DIR)/csharp/DotNetTestProject/ && rm -rf bin obj
-	cd $(CURRENT_DIR)/fsharp/DotNetTestProject/ && rm -rf bin obj
 	cd $(CURRENT_DIR)/
 	echo 'SELECT FEATURE, TEST_NAME, RESULT from automated_test_results;' | (sudo -u $(DBUSER)  psql 2>&1) | tee automated_test_results/automated_test_results.out
 	echo 'SELECT RESULT, COUNT(1) FROM automated_test_results GROUP BY RESULT;' | (sudo -u $(DBUSER)  psql)
@@ -35,18 +34,8 @@ csharp-tests:
 	make pre-tests-script
 	$(RUN_XUNIT_TESTS) --filter Language=CSharp
 
-fsharp-tests:
-	make pre-tests-script
-	$(RUN_XUNIT_TESTS) --filter Language=FSharp
-
 csharp-tests-cats:
 	for sqlfile in csharp/*.sql; do \
-		echo "Running $$sqlfile"; \
-		cat $$sqlfile | (sudo -u postgres psql 2>&1) | tee automated_test_results/`basename $$sqlfile .sql`.out; \
-	done
-
-fsharp-tests-cats:
-	for sqlfile in fsharp/*.sql; do \
 		echo "Running $$sqlfile"; \
 		cat $$sqlfile | (sudo -u postgres psql 2>&1) | tee automated_test_results/`basename $$sqlfile .sql`.out; \
 	done
@@ -54,17 +43,11 @@ fsharp-tests-cats:
 pldotnet-tests-sql:
 	make pre-tests-script
 	make csharp-tests-cats
-	make fsharp-tests-cats
 	make post-tests-script
 
 csharp-tests-sql:
 	make pre-tests-script
 	make csharp-tests-cats
-	make post-tests-script
-
-fsharp-tests-sql:
-	make pre-tests-script
-	make fsharp-tests-cats
 	make post-tests-script
 
 stress-test:
@@ -90,7 +73,6 @@ benchmark-tests:
 spi-tests:
 	make pre-tests-script
 	cat csharp/testspi.sql | (sudo -u postgres  psql 2>&1) | tee automated_test_results/testspi.out
-	cat fsharp/testfsspi.sql | (sudo -u postgres  psql 2>&1) | tee automated_test_results/testfsspi.out
 	make post-tests-script
 
 npgsql-tests:

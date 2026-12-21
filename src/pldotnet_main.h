@@ -67,8 +67,6 @@ extern char *dnldir;
              __FILE__, __LINE__, __VA_ARGS__);                             \
     }
 
-typedef enum pldotnet_Language { csharp, fsharp } pldotnet_Language;
-
 typedef enum {
     CALL_NORMAL = 1,       // Normal, non-SRF function
     CALL_SRF_FIRST = 2,    // First call to an SRF; create and cache
@@ -107,7 +105,6 @@ typedef struct pldotnet_Result {
 } pldotnet_Result;
 
 typedef struct pldotnet_UserFunctionDeclaration {
-    const char *language;
     const char *func_name;
     Oid func_ret_type;
     char *func_param_names;
@@ -180,44 +177,6 @@ extern Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
  * @return The datum that can be stored in a PostgreSQL table.
  */
 extern Datum plcsharp_validator(PG_FUNCTION_ARGS);
-
-/**
- * @brief The call_handler will be called to execute the procedural
- * language's functions. The call handler receives a pointer to a
- * FunctionCallInfoData struct containing argument values and information
- * about the called function, and it is expected to return a Datum result.
- *
- * @param PG_FUNCTION_ARGS The standard parameter list for fmgr-compatible
- * functions.
- *
- * @return The datum that can be stored in a PostgreSQL table.
- */
-extern Datum plfsharp_call_handler(PG_FUNCTION_ARGS);
-
-/**
- * @brief The inline_handler will be called to execute an anonymous code
- * block (DO command) in this language.
- *
- * @param PG_FUNCTION_ARGS The standard parameter list for
- * fmgr-compatible functions.
- *
- * @return The datum that can be stored in a PostgreSQL table.
- */
-extern Datum plfsharp_inline_handler(PG_FUNCTION_ARGS);
-
-/**
- * @brief The validator function will inspect the function body for syntactical
- * correctness, but it can also look at other properties of the function,
- * for example if the language cannot handle certain argument types. To
- * signal an error, the validator function should use the ereport()
- * function. The return value of the function is ignored.
- *
- * @param PG_FUNCTION_ARGS The standard parameter list for fmgr-compatible
- * functions.
- *
- * @return The datum that can be stored in a PostgreSQL table.
- */
-extern Datum plfsharp_validator(PG_FUNCTION_ARGS);
 
 /**
  * @brief Build the config paths related to .NET.

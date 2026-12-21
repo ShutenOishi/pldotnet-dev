@@ -137,14 +137,12 @@ build-package-arm-bash:
 
 pre-tests-script:
 	dotnet build $(CURRENT_DIR)/tests/csharp/DotNetTestProject -c Release
-	dotnet build $(CURRENT_DIR)/tests/fsharp/DotNetTestProject -c Release
 	mkdir -p automated_test_results
 	find automated_test_results -mindepth 1 -delete
 	echo 'DROP TABLE IF EXISTS automated_test_results;CREATE TABLE automated_test_results(ID SERIAL PRIMARY KEY, FEATURE TEXT, TEST_NAME TEXT, RESULT boolean);' | (sudo -u $(DBUSER)  psql)
 
 post-tests-script:
 	cd $(CURRENT_DIR)/tests/csharp/DotNetTestProject/ && rm -rf bin obj
-	cd $(CURRENT_DIR)/tests/fsharp/DotNetTestProject/ && rm -rf bin obj
 	cd $(CURRENT_DIR)/
 	echo 'SELECT FEATURE, TEST_NAME, RESULT from automated_test_results;' | (sudo -u $(DBUSER)  psql 2>&1) | tee automated_test_results/automated_test_results.out
 	echo 'SELECT RESULT, COUNT(1) FROM automated_test_results GROUP BY RESULT;' | (sudo -u $(DBUSER)  psql)
@@ -163,18 +161,8 @@ csharp-tests:
 	$(MAKE) pre-tests-script
 	$(RUN_XUNIT_TESTS) --filter Language=CSharp
 
-fsharp-tests:
-	$(MAKE) pre-tests-script
-	$(RUN_XUNIT_TESTS) --filter Language=FSharp
-
 csharp-tests-cats:
 	for sqlfile in tests/csharp/*.sql; do \
-		echo "Running $$sqlfile"; \
-		cat $$sqlfile | (sudo -u postgres psql 2>&1) | tee automated_test_results/`basename $$sqlfile .sql`.out; \
-	done
-
-fsharp-tests-cats:
-	for sqlfile in tests/fsharp/*.sql; do \
 		echo "Running $$sqlfile"; \
 		cat $$sqlfile | (sudo -u postgres psql 2>&1) | tee automated_test_results/`basename $$sqlfile .sql`.out; \
 	done
@@ -182,17 +170,11 @@ fsharp-tests-cats:
 pldotnet-tests-sql:
 	$(MAKE) pre-tests-script
 	$(MAKE) csharp-tests-cats
-	$(MAKE) fsharp-tests-cats
 	$(MAKE) post-tests-script
 
 csharp-tests-sql:
 	$(MAKE) pre-tests-script
 	$(MAKE) csharp-tests-cats
-	$(MAKE) post-tests-script
-
-fsharp-tests-sql:
-	$(MAKE) pre-tests-script
-	$(MAKE) fsharp-tests-cats
 	$(MAKE) post-tests-script
 
 stress-test:
@@ -219,7 +201,6 @@ benchmark-tests:
 spi-tests:
 	$(MAKE) pre-tests-script
 	cat tests/csharp/testspi.sql | (sudo -u postgres  psql 2>&1) | tee automated_test_results/testspi.out
-	cat tests/fsharp/testfsspi.sql | (sudo -u postgres  psql 2>&1) | tee automated_test_results/testfsspi.out
 	$(MAKE) post-tests-script
 
 npgsql-tests:

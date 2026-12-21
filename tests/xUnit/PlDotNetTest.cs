@@ -12,8 +12,7 @@ public class PlDotNetTest
 
     public enum LanguageType
     {
-        PlcSharp,
-        PlfSharp
+        PlcSharp
     }
 
     public enum SqlTestType
@@ -50,7 +49,7 @@ public class PlDotNetTest
         {
             get
             {
-                return Language == LanguageType.PlcSharp ? "plcsharp" : "plfsharp";
+                return "plcsharp";
             }
         }
 

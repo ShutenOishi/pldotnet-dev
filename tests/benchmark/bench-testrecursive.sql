@@ -1,7 +1,6 @@
 \i tests/benchmark/includes.sql
 
 \i tests/benchmark/csharp/testrecursive.sql
-\i tests/benchmark/fsharp/testfsrecursive.sql
 \i tests/benchmark/v8javascript/testrecursive.sql
 \i tests/benchmark/python/testrecursive.sql
 \i tests/benchmark/pgsql/testrecursive.sql
@@ -17,7 +16,6 @@ SELECT
     'Fibonacci',
     'Recursive',
     plbench('SELECT fibbb(4)', :runs) as plcsharp,
-    plbench('SELECT fibbbFSharp(4)', :runs) as plfsharp,
     plbench('SELECT fibbbV8(4)', :runs) as plv8,
     plbench('SELECT fibbbPython(4)', :runs) as plpython,
     plbench('SELECT fibbbPg(4)', :runs) as plpgsql,
@@ -31,7 +29,6 @@ SELECT
     'Factorial',
     'Recursive',
     plbench('SELECT fact(4)', :runs) as plcsharp,
-    plbench('SELECT factFSharp(4)', :runs) as plfsharp,
     plbench('SELECT factV8(4)', :runs) as plv8,
     plbench('SELECT factPython(4)', :runs) as plpython,
     plbench('SELECT factPg(4)', :runs) as plpgsql,

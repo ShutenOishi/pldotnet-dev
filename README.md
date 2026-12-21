@@ -2,17 +2,10 @@
 
 # PL/.NET
 
-pl/dotnet adds full support for C# and F# to PostgreSQL.  0.99 is our public beta release.
-
-- In our benchmarks, pl/dotnet is the fastest PL in PostgreSQL
-- We support all Procedural Language (PL) operations: functions, procedures, DO, SPI, triggers, records, SRF, OUT/INOUT, table functions, etc
-- We natively support 38 out of 46 standard user types, the most of any non-native PL
-- We are the only PL using the native database API; our database access(SPI) is fully NPGSQL-compatible
-- We support both SQL-embedded code blocks and also loading functions from DLLs
-- We have extensive testing, with 1065 unit tests across both C# and F#
-- 100% free software under the PostgreSQL license
-
-Our white paper has extensive discussion of all of these items; check it out.
+This verification branch targets **C# only** on PostgreSQL 19 and .NET 11.
+See the [Windows build and smoke tests](docs/windows-support.md) for setup,
+the supported SPI API, and limitations. The upstream guides and benchmark
+results describe the original 2024 release.
 
 ## Usage examples
 
@@ -28,28 +21,14 @@ $$ LANGUAGE plcsharp;
 select * from dynamic_record_generator_srf(10) as record(a int8, b text);
 ```
 
-The same example in F#:
-
-```sql
-CREATE OR REPLACE FUNCTION dynamic_record_generator_srf_fsharp(lim INT8)
-RETURNS SETOF record
-AS $$
-    let upperLimit = if lim.HasValue then lim.Value else int64 System.Int32.MaxValue
-    seq { for i in 0L .. upperLimit - 1L do yield [| box i; $"Number is {i}" |] }
-$$ LANGUAGE plfsharp;
-select * from dynamic_record_generator_srf_fsharp(10) as record(a int8, b text);
-```
-
-The `tests/` folder has a complete suite of unit tests in both C# and F#; we
-encourage you to consult it for examples of SQL code for your favorite
-datatype or SQL feature.
+See `tests/csharp` for more examples.
 
 ## Major features
 
 We support  all SQL function modes:
 - normal procedures and functions
 - full support for trigger functions: trigger arguments, old/new row, row rewriting (where allowed), and all the standard trigger information
-- set-returning functions, nicely mapped to iterators in C# and sequences in F#
+- set-returning functions, nicely mapped to iterators in C#
 - table functions, as well as functions returning records or sets of records
 - full support for IN/OUT/INOUT functions
 - full support for trigger functions: 
@@ -65,8 +44,7 @@ Data types and SPI are described below.
 We support 36 PostgreSQL types, with all mapped to their NPGSQL-standard
 dotnet types.  The only notable exceptions are multirange, enum, and
 struct types, all of which we hope to add in the future.  All datatypes
-are nullable, have full array support, and are fully unit-tested for C#
-and F#.
+are nullable, have full array support.
 
 | PostgreSQL type  | Dotnet type                      |
 |------------------|----------------------------------|

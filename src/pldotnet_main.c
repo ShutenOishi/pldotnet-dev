@@ -29,17 +29,14 @@
 PG_FUNCTION_INFO_V1(plcsharp_call_handler);
 PG_FUNCTION_INFO_V1(plcsharp_inline_handler);
 PG_FUNCTION_INFO_V1(plcsharp_validator);
-PG_FUNCTION_INFO_V1(plfsharp_call_handler);
-PG_FUNCTION_INFO_V1(plfsharp_inline_handler);
-PG_FUNCTION_INFO_V1(plfsharp_validator);
 
 /*
  * START: declaring variables
  */
 
 /*
- * Directories where C#/F# projects for user code are built when
- * USE_DOTNETBUILD is defined. Otherwise that is where our C#/F# compiler
+ * Directories where C# projects for user code are built when
+ * USE_DOTNETBUILD is defined. Otherwise that is where our C# compiler
  * projects are located. Default for Linux is /var/lib/PlDotNet/
  */
 char *root_path = NULL;
@@ -79,11 +76,9 @@ static uint64_t global_srf_id = 0;
  *
  * @param fcinfo The standard parameter list for fmgr-compatible functions.
  * @param is_inline Wether the function is inline or not.
- * @param language The .NET language (C# or F#).
  * @return The datum that can be stored in a PostgreSQL table.
  */
-static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline,
-                                      pldotnet_Language language);
+static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline);
 
 /**
  * @brief The validator function will inspect the function body for syntactical
@@ -93,22 +88,19 @@ static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline,
  * into .NET Framework.
  *
  * @param fcinfo The standard parameter list for fmgr-compatible functions.
- * @param language The .NET language (C# or F#).
  * @return a void datum.
  */
-static Datum pldotnet_validator(FunctionCallInfo fcinfo,
-                                pldotnet_Language language);
+static Datum pldotnet_validator(FunctionCallInfo fcinfo);
 
 /**
  * @brief This function executes a trigger function.
  *
  * @param fcinfo The standard parameter list for fmgr-compatible functions.
- * @param language The .NET language (C# or F#).
  * @param desc The tuple description.
  * @return The datum that can be stored in a PostgreSQL table.
  */
 static Datum pldotnet_execute_trigger(
-    const FunctionCallInfo fcinfo, pldotnet_Language language,
+    const FunctionCallInfo fcinfo,
     pldotnet_UserFunctionDeclaration *function_decl);
 
 /**
@@ -129,12 +121,10 @@ static Datum pldotnet_execute_trigger(
  * Engine.RunUserFunction()
  * @param fcinfo The standard parameter list for fmgr-compatible functions.
  * @param is_inline Wether the function is inline or not.
- * @param language The .NET language (C# or F#).
  * @return The datum that can be stored in a PostgreSQL table.
  */
 static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
-                                                bool is_inline,
-                                                pldotnet_Language language);
+                                                bool is_inline);
 
 /**
  * @brief Returns the declared function or creates one.
@@ -144,12 +134,11 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
  * @param proc
  * @param is_inline whether it is a inline function or not
  * @param validation whether the function should be validated.
- * @param language The .NET language (C# or F#).
  * @return pldotnet_UserFunctionDeclaration* the function created by the user.
  */
 static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation, pldotnet_Language language);
+    bool validation);
 
 /**
  * @brief This function tries to build a valid pldotnet_UserFunctionDeclaration.
@@ -163,14 +152,12 @@ static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
  * @param is_inline whether it is a inline function or not.
  * @param validation whether the function should be validated.
  * @param function_decl the struct that contains all the function information
- * @param language the programming language (C# or F#)
  * @return true it it succeeds.
  * @return false otherwise.
  */
 static bool pldotnet_BuildFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation, pldotnet_UserFunctionDeclaration *function_decl,
-    pldotnet_Language language);
+    bool validation, pldotnet_UserFunctionDeclaration *function_decl);
 
 /**
  * @brief Set the function information to the pldotnet_GetSourceCode object
@@ -182,15 +169,13 @@ static bool pldotnet_BuildFunctionDecl(
  * @param is_inline whether the functions is inline
  * @param validation whetter the function should be validated
  * @param user_function_decl the struct that stores the function information
- * @param language the programming language (C# or F#)
  * @return true if the process was successful
  * @return false if the source code could not be obtained
  */
 static bool pldotnet_GetSourceCode(
     FunctionCallInfo fcinfo, HeapTuple proc, Form_pg_proc procst,
     bool is_inline, bool validation,
-    pldotnet_UserFunctionDeclaration *user_function_decl,
-    pldotnet_Language language);
+    pldotnet_UserFunctionDeclaration *user_function_decl);
 
 /**
  * @brief Find and return a specified .NET method.
@@ -442,31 +427,17 @@ struct pldotnet_Result *pldotnet_CreateResult(size_t length) {
 }
 
 Datum plcsharp_call_handler(PG_FUNCTION_ARGS) {
-    return pldotnet_generic_handler(fcinfo, false, csharp);
+    return pldotnet_generic_handler(fcinfo, false);
 }
 
 Datum plcsharp_inline_handler(PG_FUNCTION_ARGS) {
-    Datum result = pldotnet_generic_handler(fcinfo, true, csharp);
+    Datum result = pldotnet_generic_handler(fcinfo, true);
     unload_assemblies(fcinfo->flinfo->fn_oid);
     return result;
 }
 
 Datum plcsharp_validator(PG_FUNCTION_ARGS) {
-    return pldotnet_validator(fcinfo, csharp);
-}
-
-Datum plfsharp_call_handler(PG_FUNCTION_ARGS) {
-    return pldotnet_generic_handler(fcinfo, false, fsharp);
-}
-
-Datum plfsharp_inline_handler(PG_FUNCTION_ARGS) {
-    Datum result = pldotnet_generic_handler(fcinfo, true, fsharp);
-    unload_assemblies(fcinfo->flinfo->fn_oid);
-    return result;
-}
-
-Datum plfsharp_validator(PG_FUNCTION_ARGS) {
-    return pldotnet_validator(fcinfo, fsharp);
+    return pldotnet_validator(fcinfo);
 }
 
 bool pldotnet_BuildPaths(void) {
@@ -531,8 +502,7 @@ bool pldotnet_SetDotNetMethods(void) {
 
 void pldotnet_Elog(int level, char *message) { elog(level, "%s", message); }
 
-static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline,
-                                      pldotnet_Language language) {
+static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline) {
     MemoryContextWrapper memory_context;
     Datum retval = 0;
 
@@ -550,7 +520,7 @@ static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline,
         pldotnet_StartNewMemoryContext(&memory_context);
 
         retval =
-            pldotnet_CompileAndRunUserFunction(fcinfo, is_inline, language);
+            pldotnet_CompileAndRunUserFunction(fcinfo, is_inline);
 
         /* REVERT PREV MEM CONTEXT */
         pldotnet_ResetMemoryContext(&memory_context);
@@ -565,8 +535,7 @@ static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline,
     return retval;
 }
 
-static Datum pldotnet_validator(FunctionCallInfo fcinfo,
-                                pldotnet_Language language) {
+static Datum pldotnet_validator(FunctionCallInfo fcinfo) {
     MemoryContextWrapper memory_context;
     HeapTuple proc;
     Oid funcoid = PG_GETARG_OID(0);
@@ -580,7 +549,7 @@ static Datum pldotnet_validator(FunctionCallInfo fcinfo,
 
         proc = pldotnet_GetPostgresHeapTuple(funcoid);
 
-        pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true, language);
+        pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true);
 
         pldotnet_ReleasePostgresHeapTuple(proc);
 
@@ -668,7 +637,7 @@ static void result_FromTuple(pldotnet_Result *result, HeapTuple tuple,
 }
 
 static Datum pldotnet_execute_trigger(
-    const FunctionCallInfo fcinfo, pldotnet_Language language,
+    const FunctionCallInfo fcinfo,
     pldotnet_UserFunctionDeclaration *function_decl) {
     TriggerData *tdata = (TriggerData *)fcinfo->context;
     TupleDesc rel_descr = RelationGetDescr(tdata->tg_relation);
@@ -799,8 +768,7 @@ static Datum pldotnet_execute_trigger(
 }
 
 static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
-                                                bool is_inline,
-                                                pldotnet_Language language) {
+                                                bool is_inline) {
     HeapTuple proc;
     TupleDesc desc;
     Form_pg_proc procst;
@@ -824,7 +792,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     is_trigger = (procst->prorettype == TRIGGEROID);
 
     function_decl = pldotnet_GetFunctionDecl(fcinfo->flinfo->fn_oid, fcinfo,
-                                             proc, is_inline, false, language);
+                                             proc, is_inline, false);
 
     // Juggle normal versus OUT/INOUT versus RECORD argument counts.
     // Reminder: (num_output_values==0) means it's a normal return;
@@ -909,7 +877,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
 
     // Special handling for triggers
     if (is_trigger)
-        return pldotnet_execute_trigger(fcinfo, language, function_decl);
+        return pldotnet_execute_trigger(fcinfo, function_decl);
 
     // size pldotnet_Result properly
     RESIZE_RESULT(output, num_output_values);
@@ -1045,14 +1013,14 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
 
 static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation, pldotnet_Language language) {
+    bool validation) {
     pldotnet_UserFunctionDeclaration *decl = pldotnet_FindFunctionDecl(oid);
     bool found = nullptr != decl;
 
     if (found && !validation) return decl;
     decl = pldotnet_CreateFunctionDecl();
     if (!pldotnet_BuildFunctionDecl(oid, fcinfo, proc, is_inline, validation,
-                                    decl, language)) {
+                                    decl)) {
         return nullptr;
     }
     if (!is_inline) pldotnet_SaveFunction(decl, !found);
@@ -1061,8 +1029,7 @@ static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
 
 static bool pldotnet_BuildFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation, pldotnet_UserFunctionDeclaration *function_decl,
-    pldotnet_Language language) {
+    bool validation, pldotnet_UserFunctionDeclaration *function_decl) {
     Form_pg_proc procst = (Form_pg_proc)GETSTRUCT(proc);
 
     if (nullptr == function_decl)
@@ -1074,7 +1041,7 @@ static bool pldotnet_BuildFunctionDecl(
     function_decl->func_ret_type = procst->prorettype;
 
     if (!pldotnet_GetSourceCode(fcinfo, proc, procst, is_inline, validation,
-                                function_decl, language)) {
+                                function_decl)) {
         elog(ERROR, "[pldotnet]: Could not obtain the source code");
         return false;
     }
@@ -1090,8 +1057,7 @@ static bool pldotnet_BuildFunctionDecl(
 static bool pldotnet_GetSourceCode(
     FunctionCallInfo fcinfo, HeapTuple proc, Form_pg_proc procst,
     bool is_inline, bool validation,
-    pldotnet_UserFunctionDeclaration *user_function_decl,
-    pldotnet_Language language) {
+    pldotnet_UserFunctionDeclaration *user_function_decl) {
     // Populates the pldotnet_UserFunctionDeclaration
     int i, args_total, args_in = 0, args_out = 0;
     Oid *types, *orig_types;
@@ -1152,7 +1118,6 @@ static bool pldotnet_GetSourceCode(
         return false;
     }
 
-    user_function_decl->language = language == csharp ? "csharp" : "fsharp";
     if (is_inline) {
         user_function_decl->func_name = "plcsharp_inline_block";
         user_function_decl->func_ret_type = VOIDOID;
@@ -1280,8 +1245,7 @@ static bool pldotnet_CompileUserFunction(
         declaration->is_trigger, (void *)declaration->func_param_names,
         (Oid *)declaration->func_param_types,
         (char *)declaration->func_param_modes, num_output_values,
-        (void *)declaration->func_body, declaration->support_null_input,
-        (void *)declaration->language);
+        (void *)declaration->func_body, declaration->support_null_input);
 
     return 0 == should_be_zero;
 }

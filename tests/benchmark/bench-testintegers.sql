@@ -1,7 +1,6 @@
 \i tests/benchmark/includes.sql
 
 \i tests/benchmark/csharp/testintegers.sql
-\i tests/benchmark/fsharp/testfsintegers.sql
 \i tests/benchmark/v8javascript/testintegers.sql
 \i tests/benchmark/python/testintegers.sql
 \i tests/benchmark/pgsql/testintegers.sql
@@ -17,7 +16,6 @@ SELECT
     'maxSmallInt',
     'Integers',
     plbench('SELECT maxSmallInt()', :runs) as plcsharp,
-    plbench('SELECT maxSmallIntFSharp()', :runs) as plfsharp,
     plbench('SELECT maxSmallIntV8()', :runs) as plv8,
     plbench('SELECT maxSmallIntPython()', :runs) as plpython,
     plbench('SELECT maxSmallIntPg()', :runs) as plpgsql,
@@ -31,7 +29,6 @@ SELECT
     'sum2SmallInt',
     'Integers',
     plbench('SELECT sum2SmallInt(CAST(100 AS smallint), CAST(101 AS smallint))', :runs) as plcsharp,
-    plbench('SELECT sum2SmallIntFSharp(CAST(100 AS smallint), CAST(101 AS smallint))', :runs) as plfsharp,
     plbench('SELECT sum2SmallIntV8(CAST(100 AS smallint), CAST(101 AS smallint))', :runs) as plv8,
     plbench('SELECT sum2SmallIntPython(CAST(100 AS smallint), CAST(101 AS smallint))', :runs) as plpython,
     plbench('SELECT sum2SmallIntPg(CAST(100 AS smallint), CAST(101 AS smallint))', :runs) as plpgsql,
@@ -45,7 +42,6 @@ SELECT
     'maxInteger',
     'Integers',
     plbench('SELECT maxInteger()', :runs) as plcsharp,
-    plbench('SELECT maxIntegerFSharp()', :runs) as plfsharp,
     plbench('SELECT maxIntegerV8()', :runs) as plv8,
     plbench('SELECT maxIntegerPython()', :runs) as plpython,
     plbench('SELECT maxIntegerPg()', :runs) as plpgsql,
@@ -59,7 +55,6 @@ SELECT
     'returnInt',
     'Integers',
     plbench('SELECT returnInt()', :runs) as plcsharp,
-    plbench('SELECT returnIntFSharp()', :runs) as plfsharp,
     plbench('SELECT returnIntV8()', :runs) as plv8,
     plbench('SELECT returnIntPython()', :runs) as plpython,
     plbench('SELECT returnIntPg()', :runs) as plpgsql,
@@ -73,7 +68,6 @@ SELECT
     'inc2ToIntToInt',
     'Integers',
     plbench('SELECT inc2ToInt(8)', :runs) as plcsharp,
-    plbench('SELECT inc2ToIntFSharp(8)', :runs) as plfsharp,
     plbench('SELECT inc2ToIntV8(8)', :runs) as plv8,
     plbench('SELECT inc2ToIntPython(8)', :runs) as plpython,
     plbench('SELECT inc2ToIntPg(8)', :runs) as plpgsql,
@@ -87,7 +81,6 @@ SELECT
     'sum2Integer',
     'Integers',
     plbench('SELECT sum2Integer(32770, 100)', :runs) as plcsharp,
-    plbench('SELECT sum2IntegerFSharp(32770, 100)', :runs) as plfsharp,
     plbench('SELECT sum2IntegerV8(32770, 100)', :runs) as plv8,
     plbench('SELECT sum2IntegerPython(32770, 100)', :runs) as plpython,
     plbench('SELECT sum2IntegerPg(32770, 100)', :runs) as plpgsql,
@@ -101,7 +94,6 @@ SELECT
     'sum3IntegerInteger',
     'Integers',
     plbench('SELECT sum3Integer(3,2,1)', :runs) as plcsharp,
-    plbench('SELECT sum3IntegerFSharp(3,2,1)', :runs) as plfsharp,
     plbench('SELECT sum3IntegerV8(3,2,1)', :runs) as plv8,
     plbench('SELECT sum3IntegerPython(3,2,1)', :runs) as plpython,
     plbench('SELECT sum3IntegerPg(3,2,1)', :runs) as plpgsql,
@@ -115,7 +107,6 @@ SELECT
     'sum4IntegerInteger',
     'Integers',
     plbench('SELECT sum4Integer(4,3,2,1)', :runs) as plcsharp,
-    plbench('SELECT sum4IntegerFSharp(4,3,2,1)', :runs) as plfsharp,
     plbench('SELECT sum4IntegerV8(4,3,2,1)', :runs) as plv8,
     plbench('SELECT sum4IntegerPython(4,3,2,1)', :runs) as plpython,
     plbench('SELECT sum4IntegerPg(4,3,2,1)', :runs) as plpgsql,
@@ -129,7 +120,6 @@ SELECT
     'maxBigInt',
     'Integers',
     plbench('SELECT maxBigInt()', :runs) as plcsharp,
-    plbench('SELECT maxBigIntFSharp()', :runs) as plfsharp,
     plbench('SELECT maxBigIntV8()', :runs) as plv8,
     plbench('SELECT maxBigIntPython()', :runs) as plpython,
     plbench('SELECT maxBigIntPg()', :runs) as plpgsql,
@@ -143,7 +133,6 @@ SELECT
     'mixedInt',
     'Integers',
     plbench('SELECT mixedInt(CAST(32767 AS smallint),  CAST(32767 AS smallint), 100)', :runs) as plcsharp,
-    plbench('SELECT mixedIntFSharp(CAST(32767 AS smallint),  CAST(32767 AS smallint), 100)', :runs) as plfsharp,
     plbench('SELECT mixedIntV8(CAST(32767 AS smallint),  CAST(32767 AS smallint), 100)', :runs) as plv8,
     plbench('SELECT mixedIntPython(CAST(32767 AS smallint),  CAST(32767 AS smallint), 100)', :runs) as plpython,
     plbench('SELECT mixedIntPg(CAST(32767 AS smallint),  CAST(32767 AS smallint), 100)', :runs) as plpgsql,

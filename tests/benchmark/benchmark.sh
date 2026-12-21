@@ -10,7 +10,7 @@ sudo chmod 777 $FILENAME
 echo "Each test will run $NRUNS times."
 
 # Create header
-echo "Test Case;Category;plcsharp;plfsharp;plv8;plpython;plpgsql;pljava;plperl;pllua;pltcl;plr" >> $FILENAME
+echo "Test Case;Category;plcsharp;plv8;plpython;plpgsql;pljava;plperl;pllua;pltcl;plr" >> $FILENAME
 
 # Create the content
 for file in tests/benchmark/bench-*.sql
