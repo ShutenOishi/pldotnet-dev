@@ -37,11 +37,14 @@ target_include_directories(pldotnet PRIVATE
   "${host}")
 target_link_libraries(pldotnet PRIVATE "${PGROOT}/lib/postgres.lib" "${host}/nethost.lib" ws2_32)
 
+option(READY_TO_RUN "Publish ReadyToRun images" ON)
+set(publish_flags -m:1 -c Release -r win-x64 --no-self-contained
+    "-p:PublishReadyToRun=$<IF:$<BOOL:${READY_TO_RUN}>,true,false>")
 add_custom_target(managed ALL
   COMMAND "${DOTNET_ROOT}/dotnet.exe" publish dotnet_src/PlDotNET.csproj
-          -c Release -f net10.0 -o "${CMAKE_BINARY_DIR}/managed/net10.0"
+          ${publish_flags} -f net10.0 -o "${CMAKE_BINARY_DIR}/managed/net10.0"
   COMMAND "${DOTNET_ROOT}/dotnet.exe" publish dotnet_src/PlDotNET.csproj
-          -c Release -f net11.0 -o "${CMAKE_BINARY_DIR}/managed/net11.0"
+          ${publish_flags} -f net11.0 -o "${CMAKE_BINARY_DIR}/managed/net11.0"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   VERBATIM)
 

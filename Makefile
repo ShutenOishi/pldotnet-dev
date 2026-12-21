@@ -10,6 +10,8 @@ PG_CONFIG ?= pg_config
 DOTNET_ROOT ?= $(shell dirname "$$(realpath "$$(command -v dotnet)")")
 DOTNET_RID ?= $(shell dotnet --info | awk '/RID:/ {print $$2; exit}')
 DOTNET_HOSTDIR ?= $(lastword $(sort $(wildcard $(DOTNET_ROOT)/packs/Microsoft.NETCore.App.Host.$(DOTNET_RID)/11.*/runtimes/$(DOTNET_RID)/native)))
+READY_TO_RUN ?= true
+PUBLISH_FLAGS = -m:1 -c Release -r $(DOTNET_RID) --no-self-contained -p:PublishReadyToRun=$(READY_TO_RUN)
 PKG_LIBDIR = $(shell $(PG_CONFIG) --pkglibdir)
 
 MODULE_big = pldotnet
@@ -29,8 +31,8 @@ PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
 pldotnet-install: install
-	dotnet publish dotnet_src/PlDotNET.csproj -c Release -f net10.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net10.0"
-	dotnet publish dotnet_src/PlDotNET.csproj -c Release -f net11.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net11.0"
+	dotnet publish dotnet_src/PlDotNET.csproj $(PUBLISH_FLAGS) -f net10.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net10.0"
+	dotnet publish dotnet_src/PlDotNET.csproj $(PUBLISH_FLAGS) -f net11.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net11.0"
 
 pldotnet-uninstall: uninstall
 	rm -rf "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed"
