@@ -47,7 +47,7 @@ db.Remove(row);
 db.SaveChanges();
 ```
 
-[tests/efcore.sql](../tests/efcore.sql) is the executable example with a database-generated key, nullable text, a parameter containing SQL punctuation and Unicode, a projection, an aggregate and rollback checks.
+[tests/efcore.sql](../tests/efcore.sql) is the executable example with a database-generated key, nullable text, a parameter containing SQL punctuation and Unicode, a projection, a typed join, an aggregate and rollback checks. A second temporary table exists before the transaction, so the test can check that the caller sees the inserted row before rollback and that no inserted row survives it.
 
 ## What runs in the backend
 
@@ -63,8 +63,8 @@ A successful save releases only the inner subtransaction. The calling statement 
 - Prefer synchronous EF calls. The task-returning methods tested here complete work synchronously on the backend thread. No asynchronous I/O, background work, concurrent context use or parallel queries are provided. A continuation which changes threads cannot call SPI. Never retain a context, connection, reader or queryable between SQL invocations.
 - Set `statement_timeout` **before** calling the function. PostgreSQL checks cancellation inside SPI. Call `Spi.ThrowIfCancellationRequested()` in bounded CPU loops. The adapter polls while copying results and checks pending interrupts after managed calls. PostgreSQL cancellations surface as `57014`. Managed tokens are checked before command execution and between save batches. They cannot preempt a running SPI call or arbitrary C# code. `DbCommand.Cancel` and client command timeouts are unsupported.
 - Results are buffered. Bound both row count and row width. Use `Take`, selective projections and server-side aggregates. The [resource settings](deployment.md) limit rows per statement and distinct cached function OIDs. They do not cap total managed or native memory.
-- Use mapped CLR types from [the handlers](../dotnet_src/TypeHandlers/Handler.cs). Integers and nullable text are exercised through EF. The SPI suite covers additional types independently. EF mappings that require Npgsql wire readers or unmapped OIDs can fail. In particular `numeric`, `jsonb`, provider-specific spatial plugins, user enums, multiranges and arbitrary custom PostgreSQL types are outside this EF contract. Cast to a supported type explicitly where appropriate.
-- This is a query and tracked-DML adapter. Database creation, migrations, schema introspection, retries, distributed transactions, stored procedure mapping, COPY, streaming and arbitrary provider extensions are outside the tested surface. Fully qualified client Npgsql calls still have normal network capabilities.
+- Use mapped CLR types from [the handlers](../dotnet_src/TypeHandlers/Handler.cs). The EF suite exercises integer, nullable text, UUID, date, boolean and bytea. The SPI suite covers additional types independently. EF mappings that require Npgsql wire readers or unmapped OIDs can fail. In particular `numeric`, `jsonb`, provider-specific spatial plugins, user enums, multiranges and arbitrary custom PostgreSQL types are outside this EF contract. Cast to a supported type explicitly where appropriate.
+- This is a query and tracked-DML adapter. Database creation, migrations, schema introspection, retries, distributed transactions, stored procedure mapping, COPY, streaming and arbitrary provider extensions are outside the tested surface. Connection metadata describes a logical PG19 session. For the actual database name and server version query PostgreSQL directly. Fully qualified client Npgsql calls still have normal network capabilities.
 
 ## Repeated queries and compiled models
 
