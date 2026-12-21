@@ -18,34 +18,13 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using PlDotNET.Common;
 using PlDotNET.Handler;
 
-// # BuildUserFunctionSourceCode
-//    - add parameter: bool retset
-//    - UserFunction needs its type changed to be IEnumerable<ret_type> UserFunction(args)
-//
-// # BuildUserHandlerSourceCode
-//    - add parameter: bool retset
-//    - SRF UserHandler needs to handle SRF:
-//        + CALL_SRF_FIRST:
-//            + call UserFunction to get IEnumerator<ret_type>
-//            + put in cache
-//            + has_more = .EnumerableNext()
-//        + CALL_SRF_NEXT:
-//            + if (has_more == false) return {value = 0, ReturnMode = SrfDone}
-//            + get IEnumerator<ret_type> from cache, return {value = .GetEnumerator(), ReturnMode = SrfNext}
-//            + has_more = .EnumerableNext()
-//    - Normal (non-SRF) UserHandler needs to require CALL_NORMAL
-//    - Argument handling and return values are handled the same for both cases
-//        + For SRF, argument handling is only for CALL_SRF_FIRST case
 namespace PlDotNET
 {
-    public abstract class CodeGenerator
+    internal sealed class CSharpCodeGenerator
     {
         public string FuncName;
         public uint ReturnTypeId;
@@ -61,13 +40,14 @@ namespace PlDotNET
         public string SimpleReturnType;
         public string[] DotnetTypes;
         public int BcsrOutputValues;
-        public string TableReturnType;
 
         public string UserFunctionPrefix = "PlDotNET.UserSpace.UserFunction";
 
-        public string UserHandlerTemplatePath;
-        public string UserTHandlerTemplatePath;
-        public string UserFunctionTemplatePath;
+        private static Lazy<string> Template(string name) =>
+            new(() => File.ReadAllText(Path.Combine(Engine.AssemblyDirectory, "Templates", name)));
+        private static readonly Lazy<string> HandlerTemplate = Template("UserHandler.tcs");
+        private static readonly Lazy<string> TriggerTemplate = Template("UserTHandler.tcs");
+        private static readonly Lazy<string> FunctionTemplate = Template("UserFunction.tcs");
 
         public byte[] InputModes = new byte[] { (byte)ProArgMode.In, (byte)ProArgMode.InOut };
         public byte[] OutputModes = new byte[] { (byte)ProArgMode.Out, (byte)ProArgMode.InOut };
@@ -90,61 +70,7 @@ namespace PlDotNET
             Table = (byte)'t',
         }
 
-        public string DebugInfoOrig()
-        {
-            return $@"Debug info for {this.GetType().Name}:
-                FuncName: {this.FuncName}
-                ReturnTypeId: {this.ReturnTypeId}
-                Retset: {this.Retset}
-                IsTrigger: {this.IsTrigger}
-                ParamNames: {string.Join(", ", this.ParamNames)}
-                paramTypes: {string.Join(", ", this.ParamTypes)}
-                paramModes: {string.Join(", ", this.ParamModes)}
-                num_output_values: {this.NumOutputValues}
-                funcBody: {this.FuncBody.Replace(Environment.NewLine, "\\n")}
-                supportNullInput: {this.SupportNullInput}
-                complexReturnType: {this.ComplexReturnType}
-                simpleReturnType: {this.SimpleReturnType}
-                dotnetTypes: {string.Join(", ", this.DotnetTypes)}
-                bcsr_output_values: {this.BcsrOutputValues}
-                tableReturnType: {this.TableReturnType}";
-        }
-
-        public string DebugInfo()
-        {
-            var sb = new StringBuilder();
-            string newline = Environment.NewLine;
-
-            try
-            {
-                sb.AppendLine($"Debug info for {this.GetType().Name}:");
-                sb.AppendLine($"FuncName: {this.FuncName ?? "null"}");
-                sb.AppendLine($"ReturnTypeId: {this.ReturnTypeId}");
-                sb.AppendLine($"Retset: {this.Retset}");
-                sb.AppendLine($"IsTrigger: {this.IsTrigger}");
-                sb.AppendLine($"ParamNames: {(this.ParamNames != null ? string.Join(", ", this.ParamNames) : "null")}");
-                sb.AppendLine($"paramTypes: {(this.ParamTypes != null ? string.Join(", ", this.ParamTypes) : "null")}");
-                sb.AppendLine($"paramModes: {(this.ParamModes != null ? string.Join(", ", this.ParamModes) : "null")}");
-                sb.AppendLine($"num_output_values: {this.NumOutputValues}");
-                sb.AppendLine($"funcBody: {(this.FuncBody != null ? this.FuncBody.Replace(Environment.NewLine, "\\n") : "null")}");
-                sb.AppendLine($"supportNullInput: {this.SupportNullInput}");
-                sb.AppendLine($"complexReturnType: {this.ComplexReturnType ?? "null"}");
-                sb.AppendLine($"simpleReturnType: {this.SimpleReturnType ?? "null"}");
-                sb.AppendLine($"dotnetTypes: {(this.DotnetTypes != null ? string.Join(", ", this.DotnetTypes.Select(d => d ?? "null")) : "null")}");
-                sb.AppendLine($"bcsr_output_values: {this.BcsrOutputValues}");
-                sb.AppendLine($"tableReturnType: {this.TableReturnType ?? "null"}");
-
-                return sb.ToString();
-            }
-            catch (Exception ex)
-            {
-                Elog.Error($"Exception encountered while generating debug info. " +
-                    $"Current state:\n{sb.ToString()}\nException:\n{ex}");
-                throw;
-            }
-        }
-
-        public void baseInitializer(
+        public CSharpCodeGenerator(
             string funcName,
             uint returnTypeId,
             bool retset,
@@ -167,8 +93,8 @@ namespace PlDotNET
             this.NumOutputValues = num_output_values;
             this.FuncBody = funcBody;
             this.SupportNullInput = supportNullInput;
-            this.ComplexReturnType = this.GetReturnType(returnTypeId, retset = false);
-            this.SimpleReturnType = this.GetReturnType(returnTypeId, retset = false);
+            this.ComplexReturnType = this.GetReturnType(returnTypeId, false);
+            this.SimpleReturnType = this.GetReturnType(returnTypeId, false);
 
             if (this.IsTrigger)
             {
@@ -201,6 +127,11 @@ namespace PlDotNET
             this.SimpleReturnType = this.ParamModes.Contains((byte)ProArgMode.Table)
                     ? this.GetComplexReturnType(false)
                     : this.SimpleReturnType;
+            if (this.ParamModes.Intersect(this.OutputModes).Any())
+            {
+                this.SimpleReturnType = "void";
+                this.ComplexReturnType = "void";
+            }
         }
 
         /// <summary>
@@ -259,13 +190,7 @@ namespace PlDotNET
 
         public string BuildUserTHandlerSourceCode()
         {
-            // Check if the file exists
-            if (!File.Exists(this.UserTHandlerTemplatePath))
-            {
-                throw new SystemException($"Template file '{this.UserTHandlerTemplatePath}' not found");
-            }
-
-            string sourceCode = File.ReadAllText(this.UserTHandlerTemplatePath);
+            string sourceCode = TriggerTemplate.Value;
 
             string assemblyPath = string.Empty;
             _ = Engine.GetInformationFromUserAssembly(this.FuncBody, ref assemblyPath, ref this.UserFunctionPrefix, ref this.FuncName);
@@ -274,7 +199,6 @@ namespace PlDotNET
 
             sourceCode = sourceCode.Replace("// $user_function_call$", this.BuildFunctionCall());
 
-            sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
 
@@ -294,16 +218,10 @@ namespace PlDotNET
                 return this.BuildUserTHandlerSourceCode();
             }
 
-            // Check if the file exists
-            if (!File.Exists(this.UserHandlerTemplatePath))
-            {
-                throw new SystemException($"Template file '{this.UserHandlerTemplatePath}' not found");
-            }
-
             string assemblyPath = string.Empty;
             _ = Engine.GetInformationFromUserAssembly(this.FuncBody, ref assemblyPath, ref this.UserFunctionPrefix, ref this.FuncName);
 
-            string sourceCode = File.ReadAllText(this.UserHandlerTemplatePath);
+            string sourceCode = HandlerTemplate.Value;
             sourceCode = sourceCode.Replace("// $srf_cache$", this.BuildSRFCache());
             sourceCode = sourceCode.Replace("// $handler_objects$", this.BuildHandlerObjects());
             sourceCode = sourceCode.Replace("// $srf_begin$", this.BuildSRFBegin());
@@ -312,7 +230,6 @@ namespace PlDotNET
             sourceCode = sourceCode.Replace("// $srf_middle$", this.BuildSRFMiddle());
             sourceCode = sourceCode.Replace("// $call_set_result$", this.BuildCallSetResult());
             sourceCode = sourceCode.Replace("// $srf_end$", this.BuildSRFEnd());
-            sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
 
@@ -450,7 +367,7 @@ namespace PlDotNET
             return @"
                             return (int)ReturnMode.SrfNext;
                         } else if (call_mode == (int)CallMode.SrfCleanup){
-                            EnumeratorCache.Remove(call_id);
+                            if (EnumeratorCache.Remove(call_id, out var finished)) finished.Dispose();
                             return (int)ReturnMode.SrfDone;
                         }
                         Elog.Warning($""Unrecognized call mode: {call_mode}"");
@@ -475,16 +392,9 @@ namespace PlDotNET
                 return this.FuncBody;
             }
 
-            if (!File.Exists(this.UserFunctionTemplatePath))
-            {
-                string msg = $"Template file '{this.UserFunctionTemplatePath}' not found";
-                throw new SystemException(msg);
-            }
-
-            string sourceCode = File.ReadAllText(this.UserFunctionTemplatePath);
+            string sourceCode = FunctionTemplate.Value;
             sourceCode = sourceCode.Replace("// $user_function_declaration$", this.BuildUserFunction());
 
-            sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
 
@@ -504,131 +414,7 @@ namespace PlDotNET
             return returnType;
         }
 
-        /// <summary>
-        /// Sets the specified type as nullable.
-        /// </summary>
-        /// <param name="type">The type to set as nullable.</param>
-        /// <returns>The nullable type.</returns>
-        public abstract string SetTypeAsNullable(string type);
-
-        /// <summary>
-        /// Sets the type as a sequence.
-        /// </summary>
-        /// <param name="type">The type to set.</param>
-        /// <param name="retset">A flag indicating whether to return the type as a set.</param>
-        /// <returns>The type as a sequence.</returns>
-        public abstract string SetTypeAsSequence(string type, bool retset);
-
-        /// <summary>
-        /// Gets the complex return type based on the specified conditions.
-        /// </summary>
-        /// <param name="retset">A boolean value indicating if it's a result set.</param>
-        /// <returns>
-        /// The complex return type. If it's not a result set, it returns the simple return type.
-        /// If it's a result set, it returns the complex return type in the form of `IEnumerable<T>`
-        /// </returns>
-        public abstract string GetComplexReturnType(bool retset);
-
-        /// <summary>
-        /// Creates the code to create the handler objects that will be used to make the conversions.
-        /// </summary>
-        /// <returns>
-        /// Returns the code to create the handler objects.
-        /// </returns>
-        public abstract string BuildHandlerObjects();
-
-        /// <summary>
-        /// This function creates the code to call the handler objects, which
-        /// do the process of converting a Postgres type to an equivalente .NET
-        /// type.
-        /// </summary>
-        /// <returns>
-        /// Returns the user function arguments.
-        /// </returns>
-        public abstract string BuildCreateArguments(byte[] paramModes);
-
-        /// <summary>
-        /// This function creates code to call the user function.
-        /// </summary>
-        /// <returns>
-        /// Returns the code to call the user function.
-        /// </returns>
-        public abstract string BuildFunctionCall();
-
-        /// <summary>
-        /// This function creates the code to create the Datum result according
-        /// to the OID of the result function. It also adds the code to set the
-        /// Datum object to the function output.
-        /// </summary>
-        /// <returns>
-        /// Returns the created code as string.
-        /// </returns>
-        public abstract string BuildCallSetResult();
-
-        /// <summary>
-        /// This function creates user function.
-        /// </summary>
-        /// <returns>
-        /// Returns user function as string.
-        /// </returns>
-        public abstract string BuildUserFunction();
-
-        /// <summary>
-        /// Get the .NET types of the SQL user function according to the language.
-        /// </summary>
-        /// <returns>
-        /// Returns the types of each function argument.
-        /// </returns>
-        public abstract string[] GetDotNetTypes();
-
-        /// <summary>
-        /// This function formats the generated code.
-        /// </summary>
-        /// <returns>
-        /// Returns the formatted code.
-        /// </returns>
-        public abstract string FormatGeneratedCode(string sourceCode);
-    }
-
-    public class CSharpCodeGenerator : CodeGenerator
-    {
-        public CSharpCodeGenerator(
-            string funcName,
-            uint returnTypeId,
-            bool retset,
-            bool is_trigger,
-            string[] paramNames,
-            uint[] paramTypes,
-            byte[] paramModes,
-            int num_output_values,
-            string funcBody,
-            bool supportNullInput)
-        {
-            this.baseInitializer(
-                    funcName,
-                    returnTypeId,
-                    retset,
-                    is_trigger,
-                    paramNames,
-                    paramTypes,
-                    paramModes,
-                    num_output_values,
-                    funcBody,
-                    supportNullInput);
-
-            if (this.ParamModes.Intersect(this.OutputModes).Any())
-            {
-                this.SimpleReturnType = "void";
-                this.ComplexReturnType = "void";
-            }
-
-            this.UserHandlerTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserHandler.tcs");
-            this.UserTHandlerTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserTHandler.tcs");
-            this.UserFunctionTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserFunction.tcs");
-        }
-
-        /// <inheritdoc />
-        public override string BuildHandlerObjects()
+        private string BuildHandlerObjects()
         {
             var sb = new System.Text.StringBuilder();
             foreach (string handler in this.FilterHandlers())
@@ -639,8 +425,7 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        /// <inheritdoc />
-        public override string BuildCreateArguments(byte[] paramModes)
+        private string BuildCreateArguments(byte[] paramModes)
         {
             var sb = new System.Text.StringBuilder();
             int argc = this.ParamTypes.Length;
@@ -688,8 +473,7 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        /// <inheritdoc />
-        public override string BuildFunctionCall()
+        private string BuildFunctionCall()
         {
             var sb = new System.Text.StringBuilder();
             bool has_output_var = this.ParamModes.Intersect(this.OutputModes).Any();
@@ -756,7 +540,7 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        public override string BuildCallSetResult()
+        private string BuildCallSetResult()
         {
             var sb = new System.Text.StringBuilder();
             bool is_out = this.ParamModes.Any(mode => (mode == (byte)ProArgMode.Out)
@@ -835,8 +619,7 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        /// <inheritdoc />
-        public override string BuildUserFunction()
+        private string BuildUserFunction()
         {
             var sb = new System.Text.StringBuilder();
             string aux = this.SupportNullInput ? "?" : string.Empty;
@@ -887,23 +670,12 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        /// <inheritdoc />
-        public override string[] GetDotNetTypes()
+        private string[] GetDotNetTypes()
         {
             return this.ParamTypes.Select(t => DatumConversion.ArrayTypes.ContainsKey((OID)t) ? "Array" : DatumConversion.SupportedTypesStr[(OID)t]).ToArray();
         }
 
-        /// <inheritdoc />
-        public override string FormatGeneratedCode(string sourceCode)
-        {
-            SyntaxTree userTree = SyntaxFactory.ParseSyntaxTree(sourceCode);
-            SyntaxNode node = userTree.GetRoot().NormalizeWhitespace();
-            sourceCode = node.ToFullString();
-            return sourceCode;
-        }
-
-        /// <inheritdoc />
-        public override string GetComplexReturnType(bool retset)
+        private string GetComplexReturnType(bool retset)
         {
             // ComplexReturnType is:
             //     - `IEnumerable<int, string>` if it's retset
@@ -922,13 +694,11 @@ namespace PlDotNET
                     .Zip(this.ParamModes, (pair, mode) => new { pair.Name, pair.TypeId, Mode = mode })
                     .Where(param => this.TOutputModes.Contains(param.Mode));
 
-                string filteredParamsStr = string.Join(", ", filteredParams.Select(p => $"Name:{p.Name}, TypeId:{p.TypeId}, Mode:{p.Mode}"));
 
                 // does not handle `void` return types, as they're meaningless
                 var args = filteredParams.Select(param =>
                         $"{(DatumConversion.ArrayTypes.ContainsKey((OID)param.TypeId) ? "Array" : DatumConversion.SupportedTypesStr[(OID)param.TypeId])}? {param.Name}")
                     .ToList();
-                string argsStr = string.Join(", ", args);
 
                 // join the args and put parentheses around compound types
                 returnType = string.Join(", ", args);
@@ -941,14 +711,12 @@ namespace PlDotNET
             return returnType;
         }
 
-        /// <inheritdoc />
-        public override string SetTypeAsNullable(string type)
+        private string SetTypeAsNullable(string type)
         {
             return (type == "void") ? type : $"{type}?";
         }
 
-        /// <inheritdoc />
-        public override string SetTypeAsSequence(string type, bool retset)
+        private string SetTypeAsSequence(string type, bool retset)
         {
             string nullableType = SetTypeAsNullable(type);
             return retset ? $"IEnumerable<{nullableType}>" : nullableType;

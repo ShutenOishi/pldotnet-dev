@@ -28,13 +28,15 @@ using PlDotNET.Handler;
 
 namespace PlDotNET
 {
+    public delegate int UserMethod(ReadOnlySpan<nint> arguments, nint output, ulong callId, int mode, ReadOnlySpan<bool> nulls);
+
     public struct CachedFunction
     {
         public string UserHandlerSourceCode;
         public string UserFunctionSourceCode;
         public string FunctionName;
         public bool SupportNullInput;
-        public Func<List<IntPtr>, IntPtr, ulong, int, bool[], int> UserProcedure;
+        public UserMethod UserProcedure;
         public AssemblyLoadContext UserAssemblyLoadContext;
     }
 
@@ -56,7 +58,7 @@ namespace PlDotNET
         public static IDictionary<uint, CachedFunction> FuncBuiltCodeDict = new Dictionary<uint, CachedFunction>();
         public static IDictionary<uint, CachedTrigger> TrigBuiltCodeDict = new Dictionary<uint, CachedTrigger>();
 
-        internal static readonly string AssemblyDirectory = Path.GetDirectoryName(typeof(Engine).Assembly.Location);
+        internal static readonly string AssemblyDirectory = Path.GetDirectoryName(typeof(Engine).Assembly.Location)!;
 
         private static readonly Regex AssemblySpec = new (
             @"^([^\r\n]+\.dll):([\w.]+)!(\w+)$", RegexOptions.CultureInvariant);
@@ -114,47 +116,45 @@ namespace PlDotNET
 
         public delegate void DelUnloadAssemblies(uint functionId);
 
-        /// <summary>
-        /// This function compiles the dynamic code using Roslyn.
-        /// </summary>
-        /// <returns>
-        /// Returns The response of the dynamic code compiled with Roslyn.
-        /// </returns>
-        public static Microsoft.CodeAnalysis.Emit.EmitResult CompileSourceCode(string sourceCode, MemoryStream memStream, string assemblyName, MemoryStream memStreamUserFunction = null)
+        private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
+        private static readonly CSharpCompilationOptions CompilationOptions =
+            new(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release, allowUnsafe: true);
+
+        private static Assembly Compile(uint id, string function, string handler, bool fromDll, AssemblyLoadContext context)
         {
-            SyntaxTree userTree = SyntaxFactory.ParseSyntaxTree(sourceCode);
-
-            var references = new List<PortableExecutableReference>(CompilerReferences.Value);
-            if (memStreamUserFunction != null)
+            // Parse each tree once. Inline functions and their handlers share
+            // one compilation, metadata reference set and collectible assembly.
+            var compilation = CSharpCompilation.Create($"UserHandler_{id}",
+                [CSharpSyntaxTree.ParseText(handler, ParseOptions, "handler.cs")],
+                CompilerReferences.Value, CompilationOptions);
+            if (fromDll)
             {
-                references.Add(MetadataReference.CreateFromImage(memStreamUserFunction.ToArray()));
+                string name = function[..function.LastIndexOf(':')];
+                if (!Regex.IsMatch(name, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\.dll\z"))
+                    throw new ArgumentException("Use a DLL filename installed in the assemblies directory.");
+                string file = Path.Combine(AssemblyDirectory, "assemblies", name);
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new ArgumentException("Assembly links are not supported.");
+                using var stream = File.OpenRead(file);
+                compilation = compilation.AddReferences(MetadataReference.CreateFromStream(stream));
+                stream.Position = 0;
+                context.LoadFromStream(stream);
+            }
+            else
+            {
+                compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(function, ParseOptions, "function.cs"));
             }
 
-            var compilationOptions = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
-                .WithOptimizationLevel(OptimizationLevel.Release)
-                .WithConcurrentBuild(true).WithAllowUnsafe(true);
-
-            CSharpCompilation compilation = CSharpCompilation.Create(
-                $"{assemblyName}.dll",
-                options: compilationOptions,
-                syntaxTrees: new[] { userTree },
-                references: references);
-
-            Microsoft.CodeAnalysis.Emit.EmitResult compileResult = compilation.Emit(memStream);
-
-            if (!compileResult.Success)
+            using var image = new MemoryStream();
+            var result = compilation.Emit(image);
+            if (!result.Success)
             {
-                var sb = new System.Text.StringBuilder();
-                sb.AppendLine("PL/.NET C# compilation failed.");
-                foreach (var diagnostic in compileResult.Diagnostics)
-                {
-                    sb.AppendLine(diagnostic.ToString());
-                }
-
-                Elog.Warning(sb.ToString());
+                var errors = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Take(10);
+                throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
             }
 
-            return compileResult;
+            image.Position = 0;
+            return context.LoadFromStream(image);
         }
 
         /// <summary>
@@ -202,117 +202,9 @@ namespace PlDotNET
             }
         }
 
-        /// <summary>
-        /// This function returns a MemoryStream object which contains the Assembly for the UserFunction code.
-        /// </summary>
-        /// <returns>
-        /// Returns a memory stream object with the compiled UserFunction code.
-        /// </returns>
-        public static MemoryStream CreateMemoryStreamForUserFunctionCode(uint functionId, bool useUserAssembly, string userFunctionCode)
-        {
-            MemoryStream memUserFunction = new ();
-            if (!useUserAssembly)
-            {
-                var compileResultUserFunction = CompileSourceCode(userFunctionCode, memUserFunction, $"UserFunction_{functionId}");
-
-                // Verify that the C# code for UserFunction compiled correctly
-                if (!compileResultUserFunction.Success)
-                {
-                    throw new SystemException("PL.NET could not compile the generated C# code.");
-                }
-            }
-            else
-            {
-                string userAssemblyPath = userFunctionCode[..userFunctionCode.LastIndexOf(':')];
-                // Each runtime has its own administrator-maintained DLL allowlist.
-                // No search path, relative components or alternate streams.
-                if (!Regex.IsMatch(userAssemblyPath, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\.dll\z"))
-                    throw new ArgumentException("Use a DLL filename installed in the assemblies directory.");
-                string file = Path.Combine(AssemblyDirectory, "assemblies", userAssemblyPath);
-                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
-                    throw new ArgumentException("Assembly links are not supported.");
-                using var fs = File.OpenRead(file);
-                fs.CopyTo(memUserFunction);
-            }
-
-            return memUserFunction;
-        }
-
-        /// <summary>
-        /// This function returns a MemoryStream object which contains the Assembly for the UserHandler code.
-        /// </summary>
-        /// <returns>
-        /// Returns a memory stream object with the compiled UserHandler code.
-        /// </returns>
-        public static MemoryStream CreateMemoryStreamForUserHandlerCode(uint functionId, string functionName, string userHandlerCode, MemoryStream assemblyToInclude)
-        {
-            MemoryStream memUserHandler = new ();
-            var compileResultUserHandler = Engine.CompileSourceCode(userHandlerCode, memUserHandler, $"UserHandler_{functionId}", assemblyToInclude);
-
-            // Verify that the C# code for UserHandler compiled correctly
-            if (compileResultUserHandler.Success)
-            {
-                return memUserHandler;
-            }
-
-            throw new SystemException("PL.NET could not compile the generated C# code.");
-        }
-
-        /// <summary>
-        /// It creates the Delegate function for the CallUserFunction function,
-        /// which was compiled by Roslyn.
-        /// </summary>
-        /// <returns>
-        /// Returns the Function object of the delegated CallUserFunction or Null for a failed proccess.
-        /// </returns>
-        public static Func<List<IntPtr>, IntPtr, ulong, int, bool[], int> GetDirectDelegate(Assembly compiledAssembly)
-        {
-            Type procClassType = compiledAssembly.GetType("PlDotNET.UserSpace.UserHandler");
-
-            if (procClassType == null)
-            {
-                Elog.Warning($"Failed to get type PlDotNET.UserSpace.UserHandler");
-                return null;
-            }
-
-            return (Func<List<IntPtr>, IntPtr, ulong, int, bool[], int>)Delegate.CreateDelegate(
-                typeof(Func<List<IntPtr>, IntPtr, ulong, int, bool[], int>),
-                null,
-                procClassType.GetMethod("CallUserFunction"));
-        }
-
-        /// <summary>
-        /// It creates the Delegate function for the CallUserTrigger function,
-        /// which was compiled by Roslyn.
-        /// </summary>
-        /// <returns>
-        /// Returns the Function object of the delegated CallUserTrigger or null for a failed proccess.
-        /// </returns>
-        public static Func<IntPtr, IntPtr, string, string, string, string, int, string, string, string[], int> GetDirectTDelegate(Assembly compiledAssembly)
-        {
-            if (compiledAssembly == null)
-            {
-                // Assembly is not loaded correctly
-                // Add error handling or debugging information
-                Elog.Error("Assembly not loaded correctly.");
-                return null; // unreached
-            }
-
-            Type procClassType = compiledAssembly.GetType("PlDotNET.UserSpace.UserHandler");
-
-            if (procClassType == null)
-            {
-                Elog.Error($"Failed to get type PlDotNET.UserSpace.UserHandler");
-                return null; // unreached
-            }
-
-            var del = (Func<IntPtr, IntPtr, string, string, string, string, int, string, string, string[], int>)Delegate.CreateDelegate(
-                    typeof(Func<IntPtr, IntPtr, string, string, string, string, int, string, string, string[], int>),
-                    null,
-                    procClassType.GetMethod("CallUserTrigger"));
-
-            return del;
-        }
+        private static T Bind<T>(Assembly assembly, string method) where T : Delegate =>
+            assembly.GetType("PlDotNET.UserSpace.UserHandler", throwOnError: true)!
+                .GetMethod(method, BindingFlags.Public | BindingFlags.Static)!.CreateDelegate<T>();
 
         public static unsafe int RunUserTFunction(
             uint functionId,
@@ -341,7 +233,7 @@ namespace PlDotNET
 
                 for (int i = 0; i < nargs; i++)
                 {
-                    argumentArray[i] = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(arguments, i * IntPtr.Size));
+                    argumentArray[i] = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(arguments, i * IntPtr.Size))!;
                 }
 
                 using var session = new Spi.Session();
@@ -377,27 +269,17 @@ namespace PlDotNET
         /// </returns>
         public static unsafe int RunUserFunction(uint functionId, ulong call_id, int call_mode, void* arguments, int num_arguments, byte* nullmap, IntPtr output)
         {
-            string argaddr = ((IntPtr)arguments).ToString("X");
-
-            IntPtr[] argumentArray = new ReadOnlySpan<IntPtr>(arguments, num_arguments).ToArray();
-            List<IntPtr> argumentList = new (argumentArray);
-
-            if (Engine.FuncBuiltCodeDict.TryGetValue(functionId, out CachedFunction cached))
+            if (FuncBuiltCodeDict.TryGetValue(functionId, out var cached))
             {
                 try
                 {
-                    bool[] isnull = new bool[argumentList.Count];
-                    if (cached.SupportNullInput || Engine.AlwaysNullable)
-                    {
-                        for (int i = 0, nargs = isnull.Length; i < nargs; i++)
-                        {
-                            isnull[i] = nullmap[i] != 0;
-                        }
-                    }
-
+                    // Both spans borrow the native argument frame only for this call.
+                    ReadOnlySpan<nint> args = new(arguments, num_arguments);
+                    ReadOnlySpan<bool> nulls = nullmap != null
+                        ? new ReadOnlySpan<bool>(nullmap, num_arguments)
+                        : AlwaysNullable ? new bool[num_arguments] : [];
                     using var session = new Spi.Session();
-                    var retval = cached.UserProcedure(argumentList, output, call_id, call_mode, isnull);
-                    return retval;
+                    return cached.UserProcedure(args, output, call_id, call_mode, nulls);
                 }
                 catch (Exception e)
                 {
@@ -505,7 +387,7 @@ namespace PlDotNET
         // These immutable references are shared by all functions in a backend.
         private static PortableExecutableReference[] CreateCompilerReferences()
         {
-            var trustedAssembliesPathsArray = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator);
+            var trustedAssembliesPathsArray = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
             List<string> trustedAssembliesPaths = new ();
             trustedAssembliesPaths.AddRange(trustedAssembliesPathsArray);
             trustedAssembliesPaths.Add(typeof(OutputResult).Assembly.Location);
@@ -576,11 +458,11 @@ namespace PlDotNET
                 bool supportNullInput)
         {
             // User function Data
-            string funcName = Marshal.PtrToStringUTF8(name);
-            string auxParameters = Marshal.PtrToStringUTF8(paramNames);
+            string funcName = Marshal.PtrToStringUTF8(name)!;
+            string? auxParameters = Marshal.PtrToStringUTF8(paramNames);
             string[] paramNameArray = auxParameters == null ? Array.Empty<string>() : auxParameters.Split(" ");
             uint[] paramTypeArray = auxParameters == null ? Array.Empty<uint>() : new ReadOnlySpan<uint>(paramTypes, paramNameArray.Length).ToArray();
-            string funcBody = Marshal.PtrToStringUTF8(body);
+            string funcBody = Marshal.PtrToStringUTF8(body)!;
             byte[] paramModeArray = Array.Empty<byte>();
 
             paramModeArray = (paramModes != null) ? new ReadOnlySpan<byte>(paramModes, paramNameArray.Length).ToArray() : paramModeArray;
@@ -606,11 +488,10 @@ namespace PlDotNET
             // if a DLL is passed, then pldotnet simply links to that DLL
             // and does not create a UserFunction.
             string userFunctionCode = string.Empty, userHandlerCode = string.Empty;
-            MemoryStream memUserFunction, memUserHandler;
 
             try
             {
-                CodeGenerator dcg = new CSharpCodeGenerator(
+                var dcg = new CSharpCodeGenerator(
                             funcName,
                             returnTypeId,
                             retset,
@@ -661,67 +542,50 @@ namespace PlDotNET
                 TrigBuiltCodeDict.Remove(functionId);
             }
 
+            var userAlc = new AssemblyLoadContext($"UserFunction_{functionId}", isCollectible: true);
+            userAlc.Resolving += (_, dependency) =>
+                AssemblyLoadContext.GetLoadContext(typeof(Engine).Assembly)!.LoadFromAssemblyName(dependency);
             try
             {
-                // Compile the UserFunction source code, if necessary, and copy the assembly to a MemoryStream object
-                memUserFunction = CreateMemoryStreamForUserFunctionCode(functionId, useUserAssembly, userFunctionCode);
-
-                // Compile the UserHandler source code and then copy the assembly to a MemoryStream object
-                memUserHandler = CreateMemoryStreamForUserHandlerCode(functionId, funcName, userHandlerCode, memUserFunction);
-            }
-            catch (Exception e)
-            {
-                Elog.Warning($"Error encountered: {e.GetType().Name}: {e.Message}");
-                return 1;
-            }
-
-            // Load the assemblies into AssemblyLoadContext
-            AssemblyLoadContext userAlc = new ($"UserFunction_{functionId}", true);
-
-            // Share the host's dependencies, including Npgsql's CLR types and
-            // the native resolvers. Only generated assemblies are collectible.
-            userAlc.Resolving += (_, name) =>
-                AssemblyLoadContext.GetLoadContext(typeof(Engine).Assembly).LoadFromAssemblyName(name);
-            memUserFunction.Position = 0;
-            memUserHandler.Position = 0;
-            _ = userAlc.LoadFromStream(memUserFunction);
-            Assembly userHandlerAssembly = userAlc.LoadFromStream(memUserHandler);
-
-            if (is_trigger)
-            {
-                // Create the CachedTFunction to keep the function information
-                CachedTrigger newCachedTFunction = new ()
+                Assembly userHandlerAssembly = Compile(functionId, userFunctionCode, userHandlerCode, useUserAssembly, userAlc);
+                if (is_trigger)
                 {
-                    UserFunctionSourceCode = userFunctionCode,
-                    UserHandlerSourceCode = userHandlerCode,
-                    FunctionName = funcName,
-                    UserAssemblyLoadContext = userAlc,
-                    UserProcedure = GetDirectTDelegate(userHandlerAssembly),
-                };
+                    // Create the CachedTFunction to keep the function information
+                    CachedTrigger newCachedTFunction = new ()
+                    {
+                        UserFunctionSourceCode = userFunctionCode,
+                        UserHandlerSourceCode = userHandlerCode,
+                        FunctionName = funcName,
+                        UserAssemblyLoadContext = userAlc,
+                        UserProcedure = Bind<Func<IntPtr, IntPtr, string, string, string, string, int, string, string, string[], int>>(userHandlerAssembly, "CallUserTrigger"),
+                    };
 
-                // Add the CachedTFunction in the dictionary where the key is the function Id
-                Engine.TrigBuiltCodeDict.Add(functionId, newCachedTFunction);
-            }
-            else
-            {
-                // Create the CachedFunction to keep the function information
-                CachedFunction newCachedFunction = new ()
+                    // Add the CachedTFunction in the dictionary where the key is the function Id
+                    Engine.TrigBuiltCodeDict.Add(functionId, newCachedTFunction);
+                }
+                else
                 {
-                    UserFunctionSourceCode = userFunctionCode,
-                    UserHandlerSourceCode = userHandlerCode,
-                    FunctionName = funcName,
-                    SupportNullInput = supportNullInput,
-                    UserAssemblyLoadContext = userAlc,
-                    UserProcedure = GetDirectDelegate(userHandlerAssembly),
-                };
+                    // Create the CachedFunction to keep the function information
+                    CachedFunction newCachedFunction = new ()
+                    {
+                        UserFunctionSourceCode = userFunctionCode,
+                        UserHandlerSourceCode = userHandlerCode,
+                        FunctionName = funcName,
+                        SupportNullInput = supportNullInput,
+                        UserAssemblyLoadContext = userAlc,
+                        UserProcedure = Bind<UserMethod>(userHandlerAssembly, "CallUserFunction"),
+                    };
 
-                // Add the CachedFunction in the dictionary where the key is the function Id
-                Engine.FuncBuiltCodeDict.Add(functionId, newCachedFunction);
+                    // Add the CachedFunction in the dictionary where the key is the function Id
+                    Engine.FuncBuiltCodeDict.Add(functionId, newCachedFunction);
+                }
+
             }
-
-            memUserFunction.Close();
-            memUserHandler.Close();
-
+            catch
+            {
+                userAlc.Unload();
+                throw;
+            }
             return 0;
         }
     }

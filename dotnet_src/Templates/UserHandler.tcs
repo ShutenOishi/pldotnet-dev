@@ -19,7 +19,7 @@ namespace PlDotNET.UserSpace
 
         // $srf_cache$
 
-        public static unsafe int CallUserFunction(List<IntPtr> arguments, IntPtr output, ulong call_id, int call_mode, bool[] isnull)
+        public static unsafe int CallUserFunction(ReadOnlySpan<IntPtr> arguments, IntPtr output, ulong call_id, int call_mode, ReadOnlySpan<bool> isnull)
         {
             #line 1
             // $srf_begin$
