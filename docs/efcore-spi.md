@@ -1,0 +1,78 @@
+# Using EF Core inside PL/C#
+
+This development build extends Brick Abode's PL/.NET. It keeps `CREATE EXTENSION pldotnet` and `LANGUAGE plcsharp`. Use PostgreSQL 19, a UTF-8 database and the [matching runtime installation](windows-support.md). Only superusers should author C# functions. Review the [deployment policy](deployment.md) before granting execution.
+
+## Try it in one psql session
+
+Run this in a disposable database with the extension installed. The query sees two uncommitted rows in a temporary table. A new connection could not see that table.
+
+```sql
+BEGIN;
+CREATE TEMP TABLE basket ("Id" integer PRIMARY KEY, "Amount" integer NOT NULL);
+INSERT INTO basket VALUES (1, 7), (2, 35);
+
+CREATE FUNCTION basket_total(minimum integer) RETURNS integer
+LANGUAGE plcsharp STRICT AS $$
+    using var db = new Store(SpiDb.Options<Store>());
+    return db.Set<Item>().Where(i => i.Amount >= minimum).Sum(i => i.Amount);
+
+// plcsharp-members
+    public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder model) =>
+            model.Entity<Item>().ToTable("basket", "pg_temp");
+    }
+
+    public sealed class Item
+    {
+        public int Id { get; set; }
+        public int Amount { get; set; }
+    }
+$$;
+SELECT basket_total(5), basket_total(10);
+ROLLBACK;
+```
+
+The expected row is `42 | 35`. Put `// plcsharp-members` on a line by itself starting in column one after the method body. Text below the marker becomes members of the generated static class. It can include entity types, a context and static query delegates. The template imports `Microsoft.EntityFrameworkCore`, `PlDotNET.Handler` and LINQ. The same helper is available from a prebuilt function DLL referencing the matching `PlDotNET.Handlers` and EF Core assemblies.
+
+For writes, use the usual change tracker and dispose the context in the same invocation.
+
+```csharp
+var row = new Item { Id = 3, Amount = 12 };
+db.Add(row);
+db.SaveChanges();
+row.Amount += 5;
+db.SaveChanges();
+db.Remove(row);
+db.SaveChanges();
+```
+
+[tests/efcore.sql](../tests/efcore.sql) is the executable example with a database-generated key, nullable text, a parameter containing SQL punctuation and Unicode, a projection, an aggregate and rollback checks.
+
+## What runs in the backend
+
+1. `SpiDb.Options<T>()` configures the [Npgsql provider](https://www.npgsql.org/efcore/) for PostgreSQL 19. `SpiDb.Configure(builder)` also allows configuring a typed options builder. Npgsql still translates LINQ and generates PostgreSQL modification SQL. The adapter replaces the relational connection, modification batch factory and batch executor through EF services. No socket, DSN, credentials, data source or connection pool are needed.
+2. `SpiRelationalConnection` creates a logical `SpiConnection`. Its `DbCommand` uses stock Npgsql input parameters. `SpiSql` translates named placeholders into numbered PostgreSQL parameters. Values never become SQL text. Prefer `$1`, `$2` and one statement for hand-written commands. The compatibility scanner handles quoted text, identifiers, dollar quotes and comments, but is not a general PostgreSQL parser. Keep `standard_conforming_strings` enabled.
+3. `DatumConversion.ParameterOid` and the existing handlers bind type OIDs, Datum values and null flags to `SPI_execute_with_args`. `SpiDataReader` copies rows before freeing the tuple table. Each statement runs in an internal subtransaction. An error rolls it back before managed code receives a `PostgresException`.
+4. The ordinary Npgsql update batch expects wire-protocol metadata. `SpiModificationBatch` sends one modification per statement and checks `SPI_processed` or reads the generated `RETURNING` row. A missing expected row raises `DbUpdateConcurrencyException`. `SpiBatchExecutor` opens a further internal subtransaction around all commands in one `SaveChanges`. Failure rolls back that save even when the function catches the exception. Recreate the context or clear the change tracker before retrying.
+
+A successful save releases only the inner subtransaction. The calling statement still controls commit and rollback. Earlier saves survive a later *caught* failed save, subject to the caller's transaction. Regular PostgreSQL rules apply to sequence advancement, permissions, triggers, isolation and search paths. Use schema-qualified names. EF cannot start an independent transaction, create savepoints through `Database.BeginTransaction` or switch databases. The legacy non-atomic `CALL` transaction helpers are a separate API.
+
+## Limits and cancellation
+
+- Prefer synchronous EF calls. The task-returning methods tested here complete work synchronously on the backend thread. No asynchronous I/O, background work, concurrent context use or parallel queries are provided. A continuation which changes threads cannot call SPI. Never retain a context, connection, reader or queryable between SQL invocations.
+- Set `statement_timeout` **before** calling the function. PostgreSQL checks cancellation inside SPI. Call `Spi.ThrowIfCancellationRequested()` in bounded CPU loops. The adapter polls while copying results and checks pending interrupts after managed calls. PostgreSQL cancellations surface as `57014`. Managed tokens are checked before command execution and between save batches. They cannot preempt a running SPI call or arbitrary C# code. `DbCommand.Cancel` and client command timeouts are unsupported.
+- Results are buffered. Bound both row count and row width. Use `Take`, selective projections and server-side aggregates. The [resource settings](deployment.md) limit rows per statement and distinct cached function OIDs. They do not cap total managed or native memory.
+- Use mapped CLR types from [the handlers](../dotnet_src/TypeHandlers/Handler.cs). Integers and nullable text are exercised through EF. The SPI suite covers additional types independently. EF mappings that require Npgsql wire readers or unmapped OIDs can fail. In particular `numeric`, `jsonb`, provider-specific spatial plugins, user enums, multiranges and arbitrary custom PostgreSQL types are outside this EF contract. Cast to a supported type explicitly where appropriate.
+- This is a query and tracked-DML adapter. Database creation, migrations, schema introspection, retries, distributed transactions, stored procedure mapping, COPY, streaming and arbitrary provider extensions are outside the tested surface. Fully qualified client Npgsql calls still have normal network capabilities.
+
+## Repeated queries and compiled models
+
+For a hot, stable query use a static delegate alongside the context declaration, then call `CountAtLeast(db, minimum)` in the function.
+
+```csharp
+private static readonly Func<Store, int, int> CountAtLeast =
+    EF.CompileQuery((Store db, int n) => db.Set<Item>().Count(i => i.Amount >= n));
+```
+
+For a prebuilt model, use a design-time context from the same target and EF version. Generate with `dotnet ef dbcontext optimize` and build the generated files into the function DLL. EF discovers the generated model, or use `SpiDb.Configure(new DbContextOptionsBuilder<Store>()).UseModel(Generated.StoreModel.Instance).Options`. Regenerate when the schema, mappings or target changes. See the [benchmark project](../tests/efbench) and [measurements](measurements.md). No generated model is shared across unrelated functions. Inline contexts use EF's runtime model by default. See [EF performance guidance](https://learn.microsoft.com/en-us/ef/core/performance/advanced-performance-topics) for compiled-model restrictions.
