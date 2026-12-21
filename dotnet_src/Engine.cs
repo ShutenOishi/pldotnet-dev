@@ -224,7 +224,14 @@ namespace PlDotNET
             else
             {
                 string userAssemblyPath = userFunctionCode[..userFunctionCode.LastIndexOf(':')];
-                using var fs = File.Open(userAssemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                // Each runtime has its own administrator-maintained DLL allowlist.
+                // No search path, relative components or alternate streams.
+                if (!Regex.IsMatch(userAssemblyPath, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\.dll\z"))
+                    throw new ArgumentException("Use a DLL filename installed in the assemblies directory.");
+                string file = Path.Combine(AssemblyDirectory, "assemblies", userAssemblyPath);
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new ArgumentException("Assembly links are not supported.");
+                using var fs = File.OpenRead(file);
                 fs.CopyTo(memUserFunction);
             }
 
