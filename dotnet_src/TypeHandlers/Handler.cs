@@ -115,7 +115,6 @@ namespace PlDotNET.Handler
             { OID.INT8MULTIRANGEARRAYOID, OID.INT8MULTIRANGEOID },
         };
 
-#nullable enable
         public static Dictionary<OID, Type> SupportedTypes =
                        new ()
         {
@@ -160,7 +159,6 @@ namespace PlDotNET.Handler
             { OID.VOIDOID, typeof(void) },
             { OID.RECORDOID, typeof(object?[]) },
         };
-#nullable disable
 
         public static Dictionary<OID, string> SupportedTypesStr =
                        new ()
@@ -316,7 +314,7 @@ namespace PlDotNET.Handler
                 return (OID)NpgsqlHelper.FindOid(parameter.NpgsqlDbType);
             }
 
-            object value = parameter.Value;
+            object? value = parameter.Value;
             if (value is null or DBNull)
             {
                 throw new ArgumentException("Specify NpgsqlDbType for a NULL parameter.");
@@ -326,7 +324,7 @@ namespace PlDotNET.Handler
             bool array = type.IsArray && type != typeof(byte[]);
             if (array)
             {
-                type = type.GetElementType();
+                type = type.GetElementType()!;
                 type = Nullable.GetUnderlyingType(type) ?? type;
             }
 
@@ -465,7 +463,6 @@ namespace PlDotNET.Handler
             };
         }
 
-#nullable enable
         public static object? InputNullableValue(IntPtr datum, OID type, bool isNull, bool arrayAllowsNullElements = false)
         {
             return (object)type switch
@@ -554,9 +551,7 @@ namespace PlDotNET.Handler
                 _ => throw new InvalidOperationException($"Failed on InputNullableValue. Unsupported type: {type}")
             };
         }
-#nullable disable
 
-#nullable enable
         public static IntPtr OutputNullableValue(OID type, object? value)
         {
             if (DBNull.Value.Equals(value))
@@ -650,7 +645,6 @@ namespace PlDotNET.Handler
                 _ => throw new InvalidOperationException($"Failed on OutputNullableValue. Unsupported type: {type}")
             };
         }
-#nullable disable
 
         public static Type GetFieldType(OID type)
         {

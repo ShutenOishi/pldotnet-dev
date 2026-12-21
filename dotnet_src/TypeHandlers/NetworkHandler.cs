@@ -60,7 +60,9 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override IntPtr OutputValue(PhysicalAddress value)
         {
-            return pldotnet_CreateDatumMacAddress(6, value.GetAddressBytes());
+            byte[] bytes = value.GetAddressBytes();
+            if (bytes.Length != 6) throw new ArgumentException("Expected a 6-byte address.");
+            return RequireDatum(MacaddrHandler.pldotnet_CreateDatumMacAddress(bytes.Length, bytes));
         }
     }
 
@@ -90,7 +92,9 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override IntPtr OutputValue(PhysicalAddress value)
         {
-            return MacaddrHandler.pldotnet_CreateDatumMacAddress(8, value.GetAddressBytes());
+            byte[] bytes = value.GetAddressBytes();
+            if (bytes.Length != 8) throw new ArgumentException("Expected a 8-byte address.");
+            return RequireDatum(MacaddrHandler.pldotnet_CreateDatumMacAddress(bytes.Length, bytes));
         }
     }
 
@@ -141,7 +145,9 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override IntPtr OutputValue((IPAddress Address, int Netmask) value)
         {
-            return pldotnet_CreateDatumInet(value.Address.GetAddressBytes().Length, value.Address.GetAddressBytes(), value.Netmask);
+            byte[] bytes = value.Address.GetAddressBytes();
+            if ((uint)value.Netmask > bytes.Length * 8) throw new ArgumentOutOfRangeException(nameof(value));
+            return RequireDatum(pldotnet_CreateDatumInet(bytes.Length, bytes, value.Netmask));
         }
     }
 
@@ -180,7 +186,8 @@ namespace PlDotNET.Handler
         {
             // Get the address as an array of bytes.
             byte[] bytes = value.Address.GetAddressBytes();
-            int byteLen = value.Address.GetAddressBytes().Length;
+            int byteLen = bytes.Length;
+            if ((uint)value.Netmask > byteLen * 8) throw new ArgumentOutOfRangeException(nameof(value));
 
             // Convert the bytes to an array of binary.
             int bitLen = byteLen * 8;
@@ -202,7 +209,7 @@ namespace PlDotNET.Handler
                 }
             }
 
-            return InetHandler.pldotnet_CreateDatumInet(byteLen, bytes, value.Netmask);
+            return RequireDatum(InetHandler.pldotnet_CreateDatumInet(byteLen, bytes, value.Netmask));
         }
     }
 }

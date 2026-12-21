@@ -37,24 +37,10 @@ namespace PlDotNET.Handler
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
-        /// See ::pldotnet_CreateDatumText().
-        /// </summary>
-        [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumText(int len, byte[] buf);
-
-        /// <summary>
-        /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumCharAttributes().
         /// </summary>
         [DllImport("pldotnet")]
         public static extern unsafe void pldotnet_GetDatumCharAttributes(IntPtr datum, ref int len, ref byte* buf);
-
-        /// <summary>
-        /// C function declared in pldotnet_conversions.h.
-        /// See ::pldotnet_CreateDatumChar().
-        /// </summary>
-        [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumChar(int len, byte[] buf);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
@@ -65,24 +51,10 @@ namespace PlDotNET.Handler
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
-        /// See ::pldotnet_CreateDatumVarChar().
-        /// </summary>
-        [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumVarChar(int len, byte[] buf);
-
-        /// <summary>
-        /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumXmlAttributes().
         /// </summary>
         [DllImport("pldotnet")]
         public static extern unsafe void pldotnet_GetDatumXmlAttributes(IntPtr datum, ref int len, ref byte* buf);
-
-        /// <summary>
-        /// C function declared in pldotnet_conversions.h.
-        /// See ::pldotnet_CreateDatumXml().
-        /// </summary>
-        [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumXml(int len, byte[] buf);
 
         /// <inheritdoc />
         public override unsafe string InputValue(IntPtr datum)
@@ -111,18 +83,31 @@ namespace PlDotNET.Handler
         }
 
         /// <inheritdoc />
-        public override IntPtr OutputValue(string value)
+        public override IntPtr OutputValue(string value) => WriteUtf8(value);
+
+        [DllImport("pldotnet")]
+        private static extern unsafe IntPtr pldotnet_CreateDatumText(int length, byte* bytes);
+
+        // Text, varchar, bpchar, XML and JSON share PostgreSQL's varlena layout.
+        internal static unsafe IntPtr WriteUtf8(string value)
         {
-            byte[] encodedBytes = Encoding.UTF8.GetBytes(value);
-            int len = encodedBytes.Length;
-            return (int)this.ElementOID switch
+            if (value.Contains('\0'))
+                throw new ArgumentException("PostgreSQL text cannot contain NUL.");
+            int length = Encoding.UTF8.GetByteCount(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(length, 0x3fffffff - 4);
+            byte[]? rented = null;
+            Span<byte> bytes = length <= 512 ? stackalloc byte[length] :
+                (rented = ArrayPool<byte>.Shared.Rent(length)).AsSpan(0, length);
+            try
             {
-                (int)OID.TEXTOID => pldotnet_CreateDatumText(len, encodedBytes),
-                (int)OID.BPCHAROID => pldotnet_CreateDatumChar(len, encodedBytes),
-                (int)OID.VARCHAROID => pldotnet_CreateDatumVarChar(len, encodedBytes),
-                (int)OID.XMLOID => pldotnet_CreateDatumXml(len, encodedBytes),
-                _ => throw new NotImplementedException($"StringConstructors doesn't support {(OID)this.ElementOID}"),
-            };
+                Encoding.UTF8.GetBytes(value, bytes);
+                fixed (byte* data = bytes)
+                    return RequireDatum(pldotnet_CreateDatumText(length, data));
+            }
+            finally
+            {
+                if (rented != null) ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
         }
     }
 

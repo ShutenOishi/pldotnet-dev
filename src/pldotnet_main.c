@@ -316,15 +316,10 @@ void pldotnet_ResizeResult(struct pldotnet_Result *r, size_t length) {
     if (r->updated) pfree(r->updated);
     r->length = length;
     r->is_null = false;
-    r->values = palloc((sizeof(Datum) * length));
-    r->nulls = palloc((sizeof(bool) * length));
-    r->oids = palloc((sizeof(Oid) * length));
-    r->updated = palloc((sizeof(bool) * length));
-
-    memset(r->values, 0, (sizeof(Datum) * length));
-    memset(r->nulls, 0, (sizeof(bool) * length));
-    memset(r->oids, 0, (sizeof(Oid) * length));
-    memset(r->updated, 0, (sizeof(bool) * length));
+    r->values = palloc0_array(Datum, length);
+    r->nulls = palloc0_array(bool, length);
+    r->oids = palloc0_array(Oid, length);
+    r->updated = palloc0_array(bool, length);
 }
 
 void pldotnet_FreeResult(struct pldotnet_Result *r) {
@@ -536,7 +531,7 @@ static Datum pldotnet_execute_trigger(
     // set arguments
     arguments = NULL;
     if (nargs) {
-        arguments = palloc(nargs * sizeof(char *));
+        arguments = palloc_array(char *, nargs);
         for (i = 0; i < nargs; i++) {
             arguments[i] = tdata->tg_trigger->tgargs[i];
         }
@@ -916,7 +911,7 @@ static bool pldotnet_GetSourceCode(
     input_names = args_total ? pldotnet_GetSqlParamsName(names, args_total) : NULL;
 
     if (!modes) {
-        modes = palloc(args_total * sizeof(*modes));
+        modes = palloc_array(char, args_total);
         for (i = 0; i < args_total; i++) {
             modes[i] = PROARGMODE_IN;
         }
@@ -1021,7 +1016,7 @@ static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_a
     Datum *arglist;
     int i;
 
-    arglist = palloc(sizeof(Datum) * num_input_args);
+    arglist = palloc_array(Datum, num_input_args);
     for (i = 0; i < num_input_args; ++i)
         arglist[i] = pldotnet_GetArgDatum(fcinfo, i);
 
@@ -1039,7 +1034,7 @@ static inline Datum pldotnet_GetArgDatum(FunctionCallInfo fcinfo,
 }
 
 static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo, int nargums) {
-    bool *isnull = (bool *)palloc(sizeof(bool) * nargums);
+    bool *isnull = palloc_array(bool, nargums);
 
     for (int i = 0; i < nargums; ++i) {
         isnull[i] = pldotnet_CheckNullArgument(fcinfo, i);

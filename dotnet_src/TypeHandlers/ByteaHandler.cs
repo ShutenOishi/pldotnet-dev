@@ -63,7 +63,7 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override IntPtr OutputValue(byte[] value)
         {
-            return pldotnet_CreateDatumBytea(value.Length, value);
+            return RequireDatum(pldotnet_CreateDatumBytea(value.Length, value));
         }
     }
 }

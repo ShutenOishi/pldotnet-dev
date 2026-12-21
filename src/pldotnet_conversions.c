@@ -27,6 +27,7 @@
 #include <utils/inet.h>
 #include <utils/lsyscache.h>
 #include <utils/numeric.h>
+#include <utils/memutils.h>
 #include <utils/rangetypes.h>
 #include <utils/timestamp.h>
 #include <utils/varbit.h>
@@ -309,7 +310,7 @@ void pldotnet_GetArrayAttributes(void *datum, int32_t *typeId, int32_t *nDims,
     int32_t i;
 
     *nDims = ARR_NDIM(array);
-    Assert(*nDims <= MAXDIM);
+    if (*nDims < 0 || *nDims > MAXDIM) { *nDims = -1; return; }
     *nullmap = ARR_NULLBITMAP(array);
     *typeId = ARR_ELEMTYPE(array);
 
@@ -335,19 +336,16 @@ int32_t pldotnet_GetArrayDatum(Datum arrayDatum, Datum *results, int32_t nElems,
     bool typbyval;
     char typalign;
 
-    if (ndim > MAXDIM) {
-        elog(22, "# C ERROR: ndimcomputed_nelems(%d) > MAXDIM(%d))\n", ndim,
-             MAXDIM);
+    if (ndim < 1 || ndim > MAXDIM || nElems < 0 ||
+        ARR_ELEMTYPE(array) != (Oid)typeId)
         return -1;
-    }
     for (i = 0; i < ndim; i++) {
+        if (dims[i] <= 0 || computed_nelems > nElems / dims[i])
+            return -2;
         computed_nelems *= dims[i];
     }
-    if (computed_nelems != nElems) {
-        elog(22, "# C ERROR: (computed_nelems(%d)!=nelems(%d))\n",
-             computed_nelems, nElems);
+    if (computed_nelems != nElems)
         return -2;
-    }
 
     get_typlenbyvalalign((Oid)typeId, &typlen, &typbyval, &typalign);
 
@@ -512,8 +510,13 @@ Datum pldotnet_CreateDatumBox(double x1, double y1, double x2, double y2) {
 
 Datum pldotnet_CreateDatumPath(int32_t npts, int32_t closed,
                                double *xCoordinates, double *yCoordinates) {
-    size_t path_size = sizeof(PATH) + ((size_t)npts * sizeof(Point));
-    PATH *new_p = (PATH *)palloc(path_size);
+    Size path_size;
+    PATH *new_p;
+
+    if (npts < 0 || (Size)npts > (MaxAllocSize - offsetof(PATH, p)) / sizeof(Point))
+        return (Datum)0;
+    path_size = offsetof(PATH, p) + (Size)npts * sizeof(Point);
+    new_p = palloc0(path_size);
     SET_VARSIZE(new_p, path_size);
     new_p->npts = npts;
     new_p->closed = closed;
@@ -527,13 +530,27 @@ Datum pldotnet_CreateDatumPath(int32_t npts, int32_t closed,
 
 Datum pldotnet_CreateDatumPolygon(int32_t npts, double *xCoordinates,
                                   double *yCoordinates) {
-    size_t poly_size = sizeof(POLYGON) + ((size_t)npts * sizeof(Point));
-    POLYGON *new_p = (POLYGON *)palloc(poly_size);
+    Size poly_size;
+    POLYGON *new_p;
+
+    if (npts < 0 || (Size)npts > (MaxAllocSize - offsetof(POLYGON, p)) / sizeof(Point))
+        return (Datum)0;
+    poly_size = offsetof(POLYGON, p) + (Size)npts * sizeof(Point);
+    new_p = palloc0(poly_size);
     SET_VARSIZE(new_p, poly_size);
     new_p->npts = npts;
     for (int32_t i = 0; i < npts; i++) {
         new_p->p[i].x = xCoordinates[i];
         new_p->p[i].y = yCoordinates[i];
+    }
+    if (npts > 0) {
+        new_p->boundbox.high = new_p->boundbox.low = new_p->p[0];
+        for (int32_t i = 1; i < npts; ++i) {
+            new_p->boundbox.low.x = Min(new_p->boundbox.low.x, new_p->p[i].x);
+            new_p->boundbox.low.y = Min(new_p->boundbox.low.y, new_p->p[i].y);
+            new_p->boundbox.high.x = Max(new_p->boundbox.high.x, new_p->p[i].x);
+            new_p->boundbox.high.y = Max(new_p->boundbox.high.y, new_p->p[i].y);
+        }
     }
     return PolygonPGetDatum(new_p);
 }
@@ -546,58 +563,44 @@ Datum pldotnet_CreateDatumCircle(double x, double y, double r) {
     return CirclePGetDatum(new_c);
 }
 
-Datum pldotnet_CreateDatumText(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    text *new_t = (text *)palloc(new_size);
+/* All six types use the ordinary four-byte varlena header. The caller
+ * owns buf and may unpin or return it to a pool as soon as this returns.
+ * Invalid lengths fail with a null pointer, never a signed size wrap. */
+static Datum copy_varlena(int32_t len, const char *buf) {
+    struct varlena *value;
+    Size size;
 
-    SET_VARSIZE(new_t, new_size);
-    memcpy((void *)VARDATA(new_t), buf, len);
-    PG_RETURN_TEXT_P(new_t);
+    if (len < 0 || (Size)len > MaxAllocSize - VARHDRSZ || (len && !buf))
+        return (Datum)0;
+    size = VARHDRSZ + (Size)len;
+    value = palloc(size);
+    SET_VARSIZE(value, size);
+    if (len) memcpy(VARDATA(value), buf, len);
+    return PointerGetDatum(value);
+}
+
+Datum pldotnet_CreateDatumText(int32_t len, char *buf) {
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumChar(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    BpChar *new_bpc = (BpChar *)palloc(new_size);
-
-    SET_VARSIZE(new_bpc, new_size);
-    memcpy((void *)VARDATA(new_bpc), buf, len);
-    PG_RETURN_BPCHAR_P(new_bpc);
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumVarChar(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    VarChar *new_bpc = (VarChar *)palloc(new_size);
-
-    SET_VARSIZE(new_bpc, new_size);
-    memcpy((void *)VARDATA(new_bpc), buf, len);
-    PG_RETURN_VARCHAR_P(new_bpc);
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumBytea(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    bytea *new_b = (bytea *)palloc(new_size);
-
-    SET_VARSIZE(new_b, new_size);
-    memcpy((void *)VARDATA(new_b), buf, len);
-    PG_RETURN_BYTEA_P(new_b);
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumXml(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    xmltype *new_x = (xmltype *)palloc(new_size);
-
-    SET_VARSIZE(new_x, new_size);
-    memcpy((void *)VARDATA(new_x), buf, len);
-    PG_RETURN_XML_P(new_x);
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumJson(int32_t len, char *buf) {
-    const size_t new_size = VARHDRSZ + len;
-    text *new_j = (text *)palloc(new_size);
-
-    SET_VARSIZE(new_j, new_size);
-    memcpy((void *)VARDATA(new_j), buf, len);
-    PG_RETURN_TEXT_P(new_j);
+    return copy_varlena(len, buf);
 }
 
 Datum pldotnet_CreateDatumDate(int32_t date) { return DateADTGetDatum(date); }
@@ -640,6 +643,7 @@ Datum pldotnet_CreateDatumMacAddress(int32_t length, unsigned char *bytes) {
         new_ma->f = bytes[5];
         return MacaddrPGetDatum(new_ma);
     }
+    if (length != 8) return (Datum)0;
     new_ma8 = (macaddr8 *)palloc(sizeof(macaddr8));
     new_ma8->a = bytes[0];
     new_ma8->b = bytes[1];
@@ -654,14 +658,14 @@ Datum pldotnet_CreateDatumMacAddress(int32_t length, unsigned char *bytes) {
 
 Datum pldotnet_CreateDatumInet(int32_t length, unsigned char *bytes,
                                int32_t netmask) {
-    inet *new_i = (inet *)palloc(sizeof(inet));
+    inet *new_i = palloc0(sizeof(inet));
     SET_VARSIZE(new_i, sizeof(inet));
     if (length == 4)
         new_i->inet_data.family = PGSQL_AF_INET;
     else if (length == 16)
         new_i->inet_data.family = PGSQL_AF_INET6;
     else
-        elog(ERROR, "Unrecognized Inet family with %d items.", length);
+        return (Datum)0;
 
     new_i->inet_data.bits = netmask;
     for (int32_t i = 0; i < length; i++) {
@@ -675,8 +679,12 @@ Datum pldotnet_CreateDatumMoney(int64_t value) {
 }
 
 Datum pldotnet_CreateDatumVarBit(int32_t len, uint8 *dat) {
-    size_t size = VARBITTOTALLEN(len);
-    VarBit *new_vb = (VarBit *)palloc(size);
+    Size size;
+    VarBit *new_vb;
+
+    if (len < 0 || len > VARBITMAXLEN || (len && !dat)) return (Datum)0;
+    size = VARBITTOTALLEN((Size)len);
+    new_vb = palloc(size);
     SET_VARSIZE(new_vb, size);
     new_vb->bit_len = len;
     if (len > 0) memcpy(new_vb->bit_dat, dat, VARBITBYTES(new_vb));
@@ -743,7 +751,16 @@ Datum pldotnet_CreateDatumArray(int32_t elementId, int32_t dimNumber,
     int16 typlen;
     bool typbyval;
     char typalign;
-    int32_t *lsb = (int32_t *)palloc(sizeof(int32_t) * dimNumber);
+    int32_t lsb[MAXDIM];
+    Size count = 1;
+
+    if (dimNumber < 1 || dimNumber > MAXDIM) return (Datum)0;
+    for (int i = 0; i < dimNumber; ++i) {
+        if (dimLengths[i] < 0 ||
+            (dimLengths[i] && count > MaxAllocSize / sizeof(Datum) / dimLengths[i]))
+            return (Datum)0;
+        count *= dimLengths[i];
+    }
 
     get_typlenbyvalalign(element_type, &typlen, &typbyval, &typalign);
 

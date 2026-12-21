@@ -30,8 +30,6 @@ namespace PlDotNET.Handler
     [OIDHandler(OID.JSONOID, OID.JSONARRAYOID)]
     public class JsonHandler : ObjectTypeHandler<string>
     {
-        public static UTF8Encoding Utf8E = new ();
-
         public JsonHandler()
         {
             this.ElementOID = OID.JSONOID;
@@ -45,13 +43,6 @@ namespace PlDotNET.Handler
         [DllImport("pldotnet")]
         public static extern unsafe void pldotnet_GetDatumJsonAttributes(IntPtr datum, ref int len, ref byte* buf);
 
-        /// <summary>
-        /// C function declared in pldotnet_conversions.h.
-        /// See ::pldotnet_CreateDatumJson().
-        /// </summary>
-        [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumJson(int len, byte[] buf);
-
         /// <inheritdoc />
         public override unsafe string InputValue(IntPtr datum)
         {
@@ -59,16 +50,10 @@ namespace PlDotNET.Handler
             byte* buf = null;
             pldotnet_GetDatumJsonAttributes(datum, ref len, ref buf);
             ReadOnlySpan<byte> nativeSpan = new (buf, len);
-            string s1 = Utf8E.GetString(nativeSpan.ToArray(), 0, len);
-            return s1;
+            return Encoding.UTF8.GetString(nativeSpan);
         }
 
         /// <inheritdoc />
-        public override IntPtr OutputValue(string value)
-        {
-            byte[] encodedBytes = Utf8E.GetBytes(value);
-            int len = encodedBytes.Length;
-            return pldotnet_CreateDatumJson(len, encodedBytes);
-        }
+        public override IntPtr OutputValue(string value) => StringHandler.WriteUtf8(value);
     }
 }

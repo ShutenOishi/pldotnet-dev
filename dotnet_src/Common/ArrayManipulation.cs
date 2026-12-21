@@ -45,7 +45,7 @@ namespace PlDotNET.Common
         /// loop over the dimensions of the new array, so you can pass 1, but
         /// you don't need. </param>
         /// <returns> Returns the number of elements of the originalArray. </returns>
-        public static int ReshapeArray(Array originalArray, ref Array multiArray, int[] auxiliar = null, int contEl = 0, int loc = 1)
+        public static int ReshapeArray(Array originalArray, ref Array multiArray, int[]? auxiliar = null, int contEl = 0, int loc = 1)
         {
             if (contEl >= originalArray.Length)
             {
@@ -108,7 +108,7 @@ namespace PlDotNET.Common
         /// loop over the dimensions of the new array, so you can pass 1, but
         /// you don't need. </param>
         /// <returns> Returns the number of elements of the originalArray. </returns>
-        public static int FlatArray(Array originalArray, ref Array flatArray, int[] auxiliar = null, int contEl = 0, int loc = 1)
+        public static int FlatArray(Array originalArray, ref Array flatArray, int[]? auxiliar = null, int contEl = 0, int loc = 1)
         {
             if (contEl >= originalArray.Length)
             {

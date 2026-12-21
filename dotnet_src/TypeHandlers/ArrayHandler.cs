@@ -51,6 +51,6 @@ namespace PlDotNET.Handler
         /// See ::pldotnet_CreateDatumArray().
         /// </summary>
         [DllImport("pldotnet")]
-        public static extern IntPtr pldotnet_CreateDatumArray(int elementId, int dimNumber, int[] dimLengths, IntPtr[] datums, byte[] nullmap = null);
+        public static extern IntPtr pldotnet_CreateDatumArray(int elementId, int dimNumber, int[] dimLengths, IntPtr[] datums, byte[]? nullmap = null);
     }
 }

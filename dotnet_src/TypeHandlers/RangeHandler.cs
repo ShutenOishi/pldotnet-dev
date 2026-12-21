@@ -26,9 +26,17 @@ namespace PlDotNET.Handler
     /// See https://www.postgresql.org/docs/current/rangetypes.html.
     /// </remarks>
     public abstract class RangeHandler<T, THandler> : StructTypeHandler<NpgsqlRange<T>>
+            where T : struct
             where THandler : BaseTypeHandler<T>, new()
     {
         public static THandler HandlerObj = new ();
+
+        private static T Increment(T value) => value switch
+        {
+            int i => (T)(object)checked(i + 1),
+            long i => (T)(object)checked(i + 1L),
+            _ => throw new NotSupportedException(),
+        };
 
         /// <inheritdoc />
         public override unsafe NpgsqlRange<T> InputValue(IntPtr datum)
@@ -48,8 +56,9 @@ namespace PlDotNET.Handler
             RangeConstructors.pldotnet_GetDatumRangeBoundAttributes(
                 lower_range, &lowerDatum, &lowerInfinite, &lowerInclusive, &lowerLower);
 
-            lower = HandlerObj.InputValue(lowerDatum);
-            upper = HandlerObj.InputValue(upperDatum);
+            if (isEmpty != 0) return NpgsqlRange<T>.Empty;
+            lower = lowerInfinite != 0 ? default : HandlerObj.InputValue(lowerDatum);
+            upper = upperInfinite != 0 ? default : HandlerObj.InputValue(upperDatum);
 
             return new NpgsqlRange<T>(
                 lower,
@@ -85,8 +94,7 @@ namespace PlDotNET.Handler
                 }
                 else if (typeof(T) == typeof(int) || typeof(T) == typeof(long))
                 {
-                    dynamic lowerBound = range.LowerBound;
-                    newLowerBound = (T)(lowerBound + 1);
+                    newLowerBound = Increment(range.LowerBound);
                     lowerBoundIsInclusive = true;
                 }
             }
@@ -102,8 +110,7 @@ namespace PlDotNET.Handler
                 }
                 else if (typeof(T) == typeof(int) || typeof(T) == typeof(long))
                 {
-                    dynamic upperBound = range.UpperBound;
-                    newUpperBound = (T)(upperBound + 1);
+                    newUpperBound = Increment(range.UpperBound);
                     upperBoundIsInclusive = false;
                 }
             }
@@ -133,8 +140,8 @@ namespace PlDotNET.Handler
             byte lowerInclusive = (byte)(value.LowerBoundIsInclusive ? 1 : 0);
             T upper = value.UpperBound;
             T lower = value.LowerBound;
-            IntPtr upperDatum = HandlerObj.OutputValue(upper);
-            IntPtr lowerDatum = HandlerObj.OutputValue(lower);
+            IntPtr upperDatum = value.UpperBoundInfinite ? 0 : HandlerObj.OutputValue(upper);
+            IntPtr lowerDatum = value.LowerBoundInfinite ? 0 : HandlerObj.OutputValue(lower);
 
             return RangeConstructors.pldotnet_CreateDatumRange(
                 this.ElementOID,

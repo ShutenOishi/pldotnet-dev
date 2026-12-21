@@ -269,7 +269,7 @@ namespace PlDotNET.Handler
                 yCoordinates[i] = value[i].Y;
             }
 
-            return pldotnet_CreateDatumPath(npts, closed, xCoordinates, yCoordinates);
+            return RequireDatum(pldotnet_CreateDatumPath(npts, closed, xCoordinates, yCoordinates));
         }
     }
 
@@ -338,7 +338,7 @@ namespace PlDotNET.Handler
                 yCoordinates[i] = value[i].Y;
             }
 
-            return pldotnet_CreateDatumPolygon(npts, xCoordinates, yCoordinates);
+            return RequireDatum(pldotnet_CreateDatumPolygon(npts, xCoordinates, yCoordinates));
         }
     }
 

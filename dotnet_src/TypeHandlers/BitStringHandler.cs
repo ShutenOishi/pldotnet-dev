@@ -57,29 +57,9 @@ namespace PlDotNET.Handler
             byte* bitDat = null;
             pldotnet_GetDatumVarBitAttributes(datum, ref bitLen, ref bitDat);
 
-            int byteLen = (bitLen / 8) + ((bitLen % 8) > 0 ? 1 : 0);
-            byte[] bytes = new byte[byteLen];
-            for (int i = 0; i < byteLen; i++)
-            {
-                bytes[i] = bitDat[i];
-            }
-
-            // the reverse BitArray constructed from byte[]
-            BitArray auxiliar = new (bytes);
-
-            BitArray result = new (bitLen);
-            for (int i = 0, cont = 0; i < byteLen; i++)
-            {
-                for (int j = 7; j >= 0; j--)
-                {
-                    if (cont == bitLen)
-                    {
-                        break;
-                    }
-
-                    result[cont++] = auxiliar[(i * 8) + j];
-                }
-            }
+            var result = new BitArray(bitLen);
+            for (int i = 0; i < bitLen; ++i)
+                result[i] = (bitDat[i / 8] & (0x80 >> (i % 8))) != 0;
 
             return result;
         }
@@ -92,25 +72,11 @@ namespace PlDotNET.Handler
             int bitLen = value.Length;
             int byteLen = (bitLen / 8) + ((bitLen % 8) > 0 ? 1 : 0);
 
-            // the reverse BitArray; it will be used to call "CopyTo"
-            BitArray auxiliar = new (byteLen * 8);
-            for (int i = 0, cont = 0; i < byteLen; i++)
-            {
-                for (int j = 7; j >= 0; j--)
-                {
-                    if (cont == bitLen)
-                    {
-                        break;
-                    }
+            var bytes = new byte[byteLen];
+            for (int i = 0; i < bitLen; ++i)
+                if (value[i]) bytes[i / 8] |= (byte)(0x80 >> (i % 8));
 
-                    auxiliar[(i * 8) + j] = value[cont++];
-                }
-            }
-
-            byte[] bytes = new byte[byteLen];
-            auxiliar.CopyTo(bytes, 0);
-
-            return pldotnet_CreateDatumVarBit(bitLen, bytes);
+            return RequireDatum(pldotnet_CreateDatumVarBit(bitLen, bytes));
         }
 
         /// <inheritdoc />

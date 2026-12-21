@@ -17,7 +17,6 @@ using System.Linq;
 
 namespace PlDotNET.Common
 {
-#nullable enable
     public class TriggerData
     {
         public TriggerData(
@@ -92,5 +91,4 @@ namespace PlDotNET.Common
                    "\n";
         }
     }
-#nullable disable
 }

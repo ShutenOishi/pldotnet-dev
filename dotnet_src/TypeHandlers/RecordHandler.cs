@@ -31,7 +31,7 @@ namespace PlDotNET.Handler
     /// Record datum.
     /// </remarks>
     [OIDHandler(OID.RECORDOID, OID.RECORDARRAYOID)]
-    public class RecordHandler : ObjectTypeHandler<object[]>
+    public class RecordHandler : ObjectTypeHandler<object?[]>
     {
         public RecordHandler()
         {
@@ -64,7 +64,6 @@ namespace PlDotNET.Handler
         [DllImport("pldotnet")]
         public static extern int pldotnet_GetNumberOfRecordAttributes(IntPtr result);
 
-#nullable enable
 
         /// <summary>
         /// Converts a single value to its corresponding PostgreSQL data type and returns the datum and OID.
@@ -82,12 +81,12 @@ namespace PlDotNET.Handler
         }
 
         /// <inheritdoc />
-        public override object[] InputValue(IntPtr recordDatum)
+        public override object?[] InputValue(IntPtr recordDatum)
         {
             // Return an empty array if the pointer is Null
             if (recordDatum == IntPtr.Zero)
             {
-                return new object[0];
+                return [];
             }
 
             int len = pldotnet_GetNumberOfRecordAttributes(recordDatum);
@@ -101,18 +100,18 @@ namespace PlDotNET.Handler
                 throw new SystemException($"Could not get records attributes from record datum at {recordDatum.ToInt64():x}");
             }
 
-            object[] objects = new object[len];
+            object?[] objects = new object[len];
 
             for (int i = 0; i < len; i++)
             {
-                objects[i] = nullmap[i] != 0 ? null! : DatumConversion.InputValue(datums[i], oids[i], true);
+                objects[i] = nullmap[i] != 0 ? null : DatumConversion.InputValue(datums[i], oids[i], true);
             }
 
             return objects;
         }
 
         /// <inheritdoc />
-        public override IntPtr OutputValue(object[] values)
+        public override IntPtr OutputValue(object?[] values)
         {
             // for each
             throw new SystemException($"Do not call `OutputValue()` on a Record.");
@@ -121,16 +120,16 @@ namespace PlDotNET.Handler
         /// <summary>
         /// Convert a C `pldotnet_Result*` into a C# `object[]`
         /// </summary>
-        public object[] InputGetValue(IntPtr result)
+        public object?[] InputGetValue(IntPtr result)
         {
             // Return an empty array if the pointer is Null
             if (result == IntPtr.Zero)
             {
-                return new object[0];
+                return [];
             }
 
             int len = pldotnet_GetResultLength(result);
-            object[] objects = new object[len];
+            object?[] objects = new object[len];
 
             for (int i = 0; i < len; i++)
             {
@@ -143,8 +142,7 @@ namespace PlDotNET.Handler
                     throw new SystemException($"Could not get value {i} from pldotnet_Result at {result.ToInt64():x}");
                 }
 
-                // We use the null-forgiving operator because `null` is correct here.
-                objects[i] = is_null ? null! : DatumConversion.InputValue(datum, oid, true);
+                objects[i] = is_null ? null : DatumConversion.InputValue(datum, oid, true);
             }
 
             return objects;

@@ -39,7 +39,7 @@ namespace PlDotNET.Handler
         /// <returns>
         /// Whether the nullmap contains any null values.
         /// </returns>
-        public static unsafe bool CheckNullValue(byte[] nullmap, int offset)
+        public static bool CheckNullValue(ReadOnlySpan<byte> nullmap, int offset)
         {
             int byteLen = nullmap.Length;
             if (byteLen == 0)
@@ -47,8 +47,7 @@ namespace PlDotNET.Handler
                 return false;
             }
 
-            int bitLen = byteLen * 8;
-            if (offset > bitLen)
+            if ((uint)offset / 8 >= byteLen)
             {
                 throw new ArgumentOutOfRangeException("Illegal offset");
             }
@@ -70,6 +69,10 @@ namespace PlDotNET.Handler
     /// </remarks>
     public abstract class BaseTypeHandler<T>
     {
+        // Variable-size native constructors return NULL on invalid dimensions.
+        protected static IntPtr RequireDatum(IntPtr datum) => datum != 0 ? datum :
+            throw new ArgumentOutOfRangeException(nameof(datum), "Invalid PostgreSQL datum size or shape.");
+
         public OID ElementOID = OID.ANYOID;
 
         public OID ArrayOID = OID.ANYARRAYOID;
@@ -100,137 +103,8 @@ namespace PlDotNET.Handler
         /// <param name="datum">The input array (the PostgreSQL datum pointer).</param>
         /// <param name="allowsNullElements">Indicates whether null elements are allowed in the array.</param>
         /// <returns>A multi-dimensional array of type T.</returns>
-        public virtual object InputArrayT(IntPtr datum, bool allowsNullElements = false)
-        {
-            Array array = this.InputArray(datum);
-
-            switch (array.Rank)
-            {
-                case 1:
-                    int length0_1D = array.GetLength(0);
-                    T[] result1D = new T[length0_1D];
-                    for (int i = 0; i < length0_1D; i++)
-                    {
-                        result1D[i] = (T)Convert.ChangeType(array.GetValue(i), typeof(T));
-                    }
-
-                    return result1D;
-
-                case 2:
-                    int length0_2D = array.GetLength(0);
-                    int length1_2D = array.GetLength(1);
-                    T[,] result2D = new T[length0_2D, length1_2D];
-                    for (int i = 0; i < length0_2D; i++)
-                    {
-                        for (int j = 0; j < length1_2D; j++)
-                        {
-                            result2D[i, j] = (T)Convert.ChangeType(array.GetValue(i, j), typeof(T));
-                        }
-                    }
-
-                    return result2D;
-
-                case 3:
-                    int length0_3D = array.GetLength(0);
-                    int length1_3D = array.GetLength(1);
-                    int length2_3D = array.GetLength(2);
-                    T[,,] result3D = new T[length0_3D, length1_3D, length2_3D];
-                    for (int i = 0; i < length0_3D; i++)
-                    {
-                        for (int j = 0; j < length1_3D; j++)
-                        {
-                            for (int k = 0; k < length2_3D; k++)
-                            {
-                                result3D[i, j, k] = (T)Convert.ChangeType(array.GetValue(i, j, k), typeof(T));
-                            }
-                        }
-                    }
-
-                    return result3D;
-
-                case 4:
-                    int length0_4D = array.GetLength(0);
-                    int length1_4D = array.GetLength(1);
-                    int length2_4D = array.GetLength(2);
-                    int length3_4D = array.GetLength(3);
-                    T[,,,] result4D = new T[length0_4D, length1_4D, length2_4D, length3_4D];
-                    for (int i = 0; i < length0_4D; i++)
-                    {
-                        for (int j = 0; j < length1_4D; j++)
-                        {
-                            for (int k = 0; k < length2_4D; k++)
-                            {
-                                for (int l = 0; l < length3_4D; l++)
-                                {
-                                    result4D[i, j, k, l] = (T)Convert.ChangeType(array.GetValue(i, j, k, l), typeof(T));
-                                }
-                            }
-                        }
-                    }
-
-                    return result4D;
-
-                case 5:
-                    int length0_5D = array.GetLength(0);
-                    int length1_5D = array.GetLength(1);
-                    int length2_5D = array.GetLength(2);
-                    int length3_5D = array.GetLength(3);
-                    int length4_5D = array.GetLength(4);
-                    T[,,,,] result5D = new T[length0_5D, length1_5D, length2_5D, length3_5D, length4_5D];
-                    for (int i = 0; i < length0_5D; i++)
-                    {
-                        for (int j = 0; j < length1_5D; j++)
-                        {
-                            for (int k = 0; k < length2_5D; k++)
-                            {
-                                for (int l = 0; l < length3_5D; l++)
-                                {
-                                    for (int m = 0; m < length4_5D; m++)
-                                    {
-                                        result5D[i, j, k, l, m] = (T)Convert.ChangeType(array.GetValue(i, j, k, l, m), typeof(T));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    return result5D;
-
-                case 6:
-                    int length0_6D = array.GetLength(0);
-                    int length1_6D = array.GetLength(1);
-                    int length2_6D = array.GetLength(2);
-                    int length3_6D = array.GetLength(3);
-                    int length4_6D = array.GetLength(4);
-                    int length5_6D = array.GetLength(5);
-                    T[,,,,,] result6D = new T[length0_6D, length1_6D, length2_6D, length3_6D, length4_6D, length5_6D];
-                    for (int i = 0; i < length0_6D; i++)
-                    {
-                        for (int j = 0; j < length1_6D; j++)
-                        {
-                            for (int k = 0; k < length2_6D; k++)
-                            {
-                                for (int l = 0; l < length3_6D; l++)
-                                {
-                                    for (int m = 0; m < length4_6D; m++)
-                                    {
-                                        for (int n = 0; n < length5_6D; n++)
-                                        {
-                                            result6D[i, j, k, l, m, n] = (T)Convert.ChangeType(array.GetValue(i, j, k, l, m, n), typeof(T));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    return result6D;
-
-                default:
-                    throw new System.Exception(
-                        $"Undefined InputArrayT for arrays of {array.Rank} dimension{(array.Rank > 1 ? "s" : string.Empty)}.");
-            }
-        }
+        public object InputArrayT(IntPtr datum, bool allowsNullElements = false) =>
+            InputArray(datum, allowsNullElements);
 
         /// <summary>
         /// Converts a nullable array of a specific type from a native pointer to a managed object.
@@ -239,12 +113,10 @@ namespace PlDotNET.Handler
         /// <param name="isnull">A flag indicating whether the array is null.</param>
         /// <param name="allowsNullElements">A flag indicating whether the array allows null elements.</param>
         /// <returns>The managed object representing the nullable array.</returns>
-#nullable enable
         public object? InputNullableArrayT(IntPtr datum, bool isnull, bool allowsNullElements = false)
         {
             return isnull ? null : this.InputArrayT(datum, allowsNullElements);
         }
-#nullable disable
 
         /// <summary>
         /// Checks if the PostreSQL array is null. If the datum is null, it returns
@@ -253,12 +125,10 @@ namespace PlDotNET.Handler
         /// <returns>
         /// An Array Object if the Datum is not null. Otherwise returns null.
         /// </returns>
-#nullable enable
         public Array? InputNullableArray(IntPtr datum, bool isnull)
         {
             return isnull ? null : this.InputArray(datum);
         }
-#nullable disable
 
         /// <summary>
         /// Checks if Array object is null. If so, it returns a Datum Int32, otherwise
@@ -267,12 +137,10 @@ namespace PlDotNET.Handler
         /// <returns>
         /// An Array Datum if the value is not null. Otherwise returns an Integer Datum.
         /// </returns>
-#nullable enable
         public IntPtr OutputNullableArray(Array? value)
         {
             return (value == null) ? IntHandler.pldotnet_CreateDatumInt32(0) : this.OutputArray((Array)value);
         }
-#nullable disable
 
         /// <summary>
         /// Converts a PostgreSQL array (multidimensional or not) in an Array object (dotnet style).
@@ -281,7 +149,7 @@ namespace PlDotNET.Handler
         /// </summary>
         /// <param name="datum">The PostgreSQL array.</param>
         /// <returns> An Array object (multidimensional or not).</returns>
-        public unsafe Array InputArray(IntPtr datum)
+        public unsafe Array InputArray(IntPtr datum, bool allowsNullElements = false)
         {
             int ndims = 0;
             int[] rawDims = new int[ArrayHandler.Maxdim];
@@ -290,16 +158,17 @@ namespace PlDotNET.Handler
 
             ArrayHandler.pldotnet_GetArrayAttributes(datum, ref typeId, ref ndims, rawDims, ref nullmap);
 
+            if ((uint)ndims > rawDims.Length) throw new InvalidOperationException("Invalid array rank.");
             if (ndims == 0)
             {
-                return Array.Empty<T>();
+                return allowsNullElements ? Array.CreateInstance(GetNullableType(), 0) : Array.Empty<T>();
             }
 
             int[] dims = rawDims[..ndims];
             int nelems = 1;
             for (int i = 0; i < ndims; i++)
             {
-                nelems *= dims[i];
+                nelems = checked(nelems * dims[i]);
             }
 
             IntPtr[] datums = new IntPtr[nelems];
@@ -310,12 +179,10 @@ namespace PlDotNET.Handler
                 throw new System.Exception($"Got error from pldotnet_GetArrayDatum(): {arrayRet}");
             }
 
-            if (nullmap != null)
+            if (nullmap != null || allowsNullElements)
             {
-                int nullmapLen = (nelems + 7) / 8;
-                ReadOnlySpan<byte> nativeSpan = new (nullmap, nullmapLen);
-                byte[] nullmapArray = nativeSpan.ToArray();
-                return this.InputArrayWithNull(datums, dims, nullmapArray);
+                ReadOnlySpan<byte> bits = nullmap == null ? [] : new(nullmap, checked(nelems + 7) / 8);
+                return InputArrayWithNull(datums, dims, bits);
             }
 
             T[] ret = new T[datums.Length];
@@ -338,41 +205,31 @@ namespace PlDotNET.Handler
 
         /// <summary>
         /// Creates a PostgreSQL array from an Array object and the OID of its element.
-        /// If the dotnet array has null values, the OutputArrayWithNull will be
-        /// called.
         /// </summary>
         /// <param name="value">The dotnet array.</param>
         /// <returns> Returns a PostgreSQL array.</returns>
-        public unsafe IntPtr OutputArray(Array value)
+        public IntPtr OutputArray(Array value)
         {
-            int nelems = value.Length;
-            Array flatArray = Array.CreateInstance(this.GetNullableType(), nelems);
-            ArrayManipulation.FlatArray(value, ref flatArray);
+            if (value.Rank > ArrayHandler.Maxdim)
+                throw new ArgumentException("Too many array dimensions for PostgreSQL.");
+            int[] lengths = new int[value.Rank];
+            for (int i = 0; i < lengths.Length; i++) lengths[i] = value.GetLength(i);
 
-            // flatArray variable is an one-dimensional array with the .NET types now
-            int dimNumber = value.Rank;
-            int[] dimLengths = new int[dimNumber];
-            for (int i = 0; i < dimNumber; i++)
+            // CLR array enumeration is row-major at every rank. Allocate the
+            // SQL NULL vector only when the first missing element is seen.
+            var datums = new IntPtr[value.Length];
+            byte[]? nulls = null;
+            int position = 0;
+            foreach (object? item in value)
             {
-                dimLengths[i] = value.GetLength(i);
+                if (item is null)
+                    (nulls ??= new byte[value.Length])[position] = 1;
+                else
+                    datums[position] = OutputValue((T)item);
+                position++;
             }
 
-            for (int i = 0; i < nelems; i++)
-            {
-                if (flatArray.GetValue(i) == null)
-                {
-                    return this.OutputArrayWithNull(flatArray, dimLengths);
-                }
-            }
-
-            IntPtr[] datums = new IntPtr[nelems]; // datums will be passed to C!
-            for (int i = 0; i < nelems; i++)
-            {
-                T val = (T)flatArray.GetValue(i);
-                datums[i] = this.OutputValue(val);
-            }
-
-            return ArrayHandler.pldotnet_CreateDatumArray((int)this.ElementOID, dimNumber, dimLengths, datums);
+            return RequireDatum(ArrayHandler.pldotnet_CreateDatumArray((int)ElementOID, value.Rank, lengths, datums, nulls));
         }
 
         /// <summary>
@@ -383,7 +240,7 @@ namespace PlDotNET.Handler
         /// <param name="dims">The size of each dimension.</param>
         /// <param name="nullmap">The PostgreSQL nullmap.</param>
         /// <returns> Returns an Array object (multidimensional or not).</returns>
-        private Array InputArrayWithNull(IntPtr[] datums, int[] dims, byte[] nullmap)
+        private Array InputArrayWithNull(IntPtr[] datums, int[] dims, ReadOnlySpan<byte> nullmap)
         {
             int nelms = datums.Length;
             Array ret = Array.CreateInstance(this.GetNullableType(), nelms);
@@ -394,39 +251,12 @@ namespace PlDotNET.Handler
                 ret.SetValue(isNull ? null : this.InputValue(datums[i]), i);
             }
 
+            if (dims.Length == 1) return ret;
             Array ret2 = Array.CreateInstance(this.GetNullableType(), dims);
             ArrayManipulation.ReshapeArray(ret, ref ret2);
             return ret2;
         }
 
-        /// <summary>
-        /// Creates a PostgreSQL array from an Array object with null values.
-        /// This function is called from OutputArray.
-        /// </summary>
-        /// <param name="flatArray">The flat array with the dotnet values.</param>
-        /// <param name="dims">The size of each dimension of the original dotnet array.</param>
-        /// <returns> Returns a PostgreSQL array.</returns>
-        private unsafe IntPtr OutputArrayWithNull(Array flatArray, int[] dims)
-        {
-            int nelems = flatArray.Length;
-            byte[] nulls = new byte[nelems];
-            IntPtr[] datums = new IntPtr[nelems];
-
-            for (int i = 0; i < nelems; i++)
-            {
-                if (flatArray.GetValue(i) == null)
-                {
-                    nulls[i] = 1;
-                    datums[i] = IntHandler.pldotnet_CreateDatumInt32(0);
-                }
-                else
-                {
-                    datums[i] = this.OutputValue((T)flatArray.GetValue(i));
-                }
-            }
-
-            return ArrayHandler.pldotnet_CreateDatumArray((int)this.ElementOID, dims.Length, dims, datums, nulls);
-        }
     }
 
     /// <summary>
@@ -438,7 +268,6 @@ namespace PlDotNET.Handler
     public abstract class StructTypeHandler<T> : BaseTypeHandler<T>
         where T : struct
     {
-#nullable enable
         /// <summary>
         /// Check if the PostgreSQL datum is null. If the datum is null, it returns null.
         /// Otherwise, call the abstract method InputValue.
@@ -457,194 +286,6 @@ namespace PlDotNET.Handler
             return typeof(T?);
         }
 
-        /// <inheritdoc/>
-        public override object InputArrayT(IntPtr datum, bool allowsNullElements = false)
-        {
-            if (!allowsNullElements)
-            {
-                // Preserve T[] for ordinary arrays and T?[] when the PostgreSQL
-                // null bitmap is present. This also handles multidimensional arrays.
-                return this.InputArray(datum);
-            }
-
-            Array array = this.InputArray(datum);
-
-            switch (array.Rank)
-            {
-                case 1:
-                    int length0_1D = array.GetLength(0);
-                    T?[] result1D = new T?[length0_1D];
-                    for (int i = 0; i < length0_1D; i++)
-                    {
-                        object? value = array.GetValue(i);
-                        if (value != null)
-                        {
-                            result1D[i] = (T)Convert.ChangeType(value, typeof(T));
-                        }
-                        else
-                        {
-                            result1D[i] = null;
-                        }
-                    }
-
-                    return result1D;
-
-                case 2:
-                    int length0_2D = array.GetLength(0);
-                    int length1_2D = array.GetLength(1);
-                    T?[,] result2D = new T?[length0_2D, length1_2D];
-                    for (int i = 0; i < length0_2D; i++)
-                    {
-                        for (int j = 0; j < length1_2D; j++)
-                        {
-                            object? value = array.GetValue(i, j);
-                            if (value != null)
-                            {
-                                result2D[i, j] = (T)Convert.ChangeType(value, typeof(T));
-                            }
-                            else
-                            {
-                                result2D[i, j] = null;
-                            }
-                        }
-                    }
-
-                    return result2D;
-
-                case 3:
-                    int length0_3D = array.GetLength(0);
-                    int length1_3D = array.GetLength(1);
-                    int length2_3D = array.GetLength(2);
-                    T?[,,] result3D = new T?[length0_3D, length1_3D, length2_3D];
-                    for (int i = 0; i < length0_3D; i++)
-                    {
-                        for (int j = 0; j < length1_3D; j++)
-                        {
-                            for (int k = 0; k < length2_3D; k++)
-                            {
-                                object? value = array.GetValue(i, j, k);
-                                if (value != null)
-                                {
-                                    result3D[i, j, k] = (T)Convert.ChangeType(value, typeof(T));
-                                }
-                                else
-                                {
-                                    result3D[i, j, k] = null;
-                                }
-                            }
-                        }
-                    }
-
-                    return result3D;
-
-                case 4:
-                    int length0_4D = array.GetLength(0);
-                    int length1_4D = array.GetLength(1);
-                    int length2_4D = array.GetLength(2);
-                    int length3_4D = array.GetLength(3);
-                    T?[,,,] result4D = new T?[length0_4D, length1_4D, length2_4D, length3_4D];
-                    for (int i = 0; i < length0_4D; i++)
-                    {
-                        for (int j = 0; j < length1_4D; j++)
-                        {
-                            for (int k = 0; k < length2_4D; k++)
-                            {
-                                for (int l = 0; l < length3_4D; l++)
-                                {
-                                    object? value = array.GetValue(i, j, k, l);
-                                    if (value != null)
-                                    {
-                                        result4D[i, j, k, l] = (T)Convert.ChangeType(value, typeof(T));
-                                    }
-                                    else
-                                    {
-                                        result4D[i, j, k, l] = null;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    return result4D;
-
-                case 5:
-                    int length0_5D = array.GetLength(0);
-                    int length1_5D = array.GetLength(1);
-                    int length2_5D = array.GetLength(2);
-                    int length3_5D = array.GetLength(3);
-                    int length4_5D = array.GetLength(4);
-                    T?[,,,,] result5D = new T?[length0_5D, length1_5D, length2_5D, length3_5D, length4_5D];
-                    for (int i = 0; i < length0_5D; i++)
-                    {
-                        for (int j = 0; j < length1_5D; j++)
-                        {
-                            for (int k = 0; k < length2_5D; k++)
-                            {
-                                for (int l = 0; l < length3_5D; l++)
-                                {
-                                    for (int m = 0; m < length4_5D; m++)
-                                    {
-                                        object? value = array.GetValue(i, j, k, l, m);
-                                        if (value != null)
-                                        {
-                                            result5D[i, j, k, l, m] = (T)Convert.ChangeType(value, typeof(T));
-                                        }
-                                        else
-                                        {
-                                            result5D[i, j, k, l, m] = null;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    return result5D;
-
-                case 6:
-                    int length0_6D = array.GetLength(0);
-                    int length1_6D = array.GetLength(1);
-                    int length2_6D = array.GetLength(2);
-                    int length3_6D = array.GetLength(3);
-                    int length4_6D = array.GetLength(4);
-                    int length5_6D = array.GetLength(5);
-                    T?[,,,,,] result6D = new T?[length0_6D, length1_6D, length2_6D, length3_6D, length4_6D, length5_6D];
-                    for (int i = 0; i < length0_6D; i++)
-                    {
-                        for (int j = 0; j < length1_6D; j++)
-                        {
-                            for (int k = 0; k < length2_6D; k++)
-                            {
-                                for (int l = 0; l < length3_6D; l++)
-                                {
-                                    for (int m = 0; m < length4_6D; m++)
-                                    {
-                                        for (int n = 0; n < length5_6D; n++)
-                                        {
-                                            object? value = array.GetValue(i, j, k, l, m, n);
-                                            if (value != null)
-                                            {
-                                                result6D[i, j, k, l, m, n] = (T)Convert.ChangeType(value, typeof(T));
-                                            }
-                                            else
-                                            {
-                                                result6D[i, j, k, l, m, n] = null;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    return result6D;
-
-                default:
-                    throw new System.Exception(
-                        $"Undefined InputArrayT for arrays of {array.Rank} dimension{(array.Rank > 1 ? "s" : string.Empty)}.");
-            }
-        }
-
         /// <summary>
         /// Check if the .NET value is null. If the value is null, it returns a Datum(0).
         /// Otherwise, call the abstract method OutputValue.
@@ -657,7 +298,6 @@ namespace PlDotNET.Handler
             return value == null ? IntHandler.pldotnet_CreateDatumInt32(0) : this.OutputValue((T)value);
         }
 
-#nullable disable
     }
 
     /// <summary>
@@ -676,7 +316,6 @@ namespace PlDotNET.Handler
     public abstract class ObjectTypeHandler<T> : BaseTypeHandler<T>
         where T : class
     {
-#nullable enable
         /// <summary>
         /// Check if the PostgreSQL datum is null. If the Datum is null, it returns null.
         /// Otherwise, call the abstract method InputValue.
@@ -695,12 +334,6 @@ namespace PlDotNET.Handler
             return typeof(T);
         }
 
-        public override object InputArrayT(IntPtr datum, bool allowsNullElements = false)
-        {
-            // By default, arrays of objects support null element, so use the default implementation.
-            return base.InputArrayT(datum);
-        }
-
         /// <summary>
         /// Check if the .NET value is null. If the value is null, it returns a Datum(0).
         /// Otherwise, call the abstract method OutputValue.
@@ -713,7 +346,6 @@ namespace PlDotNET.Handler
             return value == null ? IntHandler.pldotnet_CreateDatumInt32(0) : this.OutputValue(value!);
         }
 
-#nullable disable
     }
 
     /// <summary>
