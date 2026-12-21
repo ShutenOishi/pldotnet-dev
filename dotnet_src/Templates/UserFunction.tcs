@@ -14,8 +14,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
-using Npgsql.Tests;
-using Npgsql.Tests.Types;
 using PlDotNET.Common;
 
 #nullable enable

@@ -1,99 +1,56 @@
 using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using NpgsqlTypes;
 
 namespace PlDotNET.Common;
 
-/// <summary>
-/// Contains helper methods related to Npgsql.
-/// </summary>
 public static class NpgsqlHelper
 {
-    /// <summary>
-    /// Dictionary to map the OIDs of the PostgreSQL range types.
-    /// </summary>
-    public static Dictionary<string, uint> RangeArrays = new ()
-    {
-        { "int4range", 3905 },
-        { "numrange", 3907 },
-        { "tsrange", 3909 },
-        { "tstzrange", 3911 },
-        { "daterange", 3913 },
-        { "int8range", 3927 },
-    };
-
-    /// <summary>
-    /// Dictionary to map the OIDs of the PostgreSQL multi-range types.
-    /// </summary>
-    public static Dictionary<string, uint> MultirangeArrays = new ()
-    {
-        { "int4multirange", 6150 },
-        { "nummultirange", 6151 },
-        { "tsmultirange", 6152 },
-        { "tstzmultirange", 6153 },
-        { "datemultirange", 6155 },
-        { "int8multirange", 6157 },
-    };
-
-    /// <summary>
-    /// Returns a BuiltInPostgresType object with the attributes
-    /// of a NpgsqlDbType object
-    /// </summary>
-    public static BuiltInPostgresType GetPostgresTypeInfo(this NpgsqlDbType npgsqlDbType)
-    {
-        var type = typeof(NpgsqlDbType);
-        var memInfo = type.GetMember(npgsqlDbType.ToString());
-        var attributes = memInfo[0].GetCustomAttributes(typeof(BuiltInPostgresType), false);
-
-        return (BuiltInPostgresType)attributes[0];
-    }
-
-    /// <summary>
-    /// Returns the OID according to the provided (<see cref="NpgsqlDbType"/>)
-    /// </summary>
+    // Npgsql's public enum is not an OID. Keep both OIDs explicit, including
+    // ranges whose array OID cannot be derived from the element's value.
     public static uint FindOid(NpgsqlDbType type)
     {
-        int array = (int)NpgsqlDbType.Array; // -2,147,483,648
-        int multiRange = (int)NpgsqlDbType.Multirange; // 536,870,921
-        int range = (int)NpgsqlDbType.Range; // 1,073,741,824
-
-        int typeValue = (int)type;
-
-        if (typeValue > range)
+        (OID scalar, OID array) = (type & ~NpgsqlDbType.Array) switch
         {
-            // it is a range!
-            return ((NpgsqlDbType)(typeValue - range)).GetPostgresTypeInfo().RangeOID;
-        }
-        else if (typeValue > multiRange)
-        {
-            // it is a multirange!
-            return ((NpgsqlDbType)(typeValue - multiRange)).GetPostgresTypeInfo().MultirangeOID;
-        }
-        else if (typeValue > 0)
-        {
-            // it is a base!
-            return ((NpgsqlDbType)typeValue).GetPostgresTypeInfo().BaseOID;
-        }
-        else
-        {
-            // it is an array!
-            int arrayAux = typeValue - array;
-
-            if (arrayAux > range)
-            {
-                // it is an array of range!
-                // TODO: resolve CS8604 in these lines!
-                return RangeArrays[((NpgsqlDbType)(arrayAux - range)).GetPostgresTypeInfo().RangeName];
-            }
-            else if (arrayAux > multiRange)
-            {
-                // it is an array of multirange!
-                return MultirangeArrays[((NpgsqlDbType)(arrayAux - multiRange)).GetPostgresTypeInfo().MultirangeName];
-            }
-
-            // It is an array of base!
-            return ((NpgsqlDbType)arrayAux).GetPostgresTypeInfo().ArrayOID;
-        }
+            NpgsqlDbType.Boolean => (OID.BOOLOID, OID.BOOLARRAYOID),
+            NpgsqlDbType.Smallint => (OID.INT2OID, OID.INT2ARRAYOID),
+            NpgsqlDbType.Integer => (OID.INT4OID, OID.INT4ARRAYOID),
+            NpgsqlDbType.Bigint => (OID.INT8OID, OID.INT8ARRAYOID),
+            NpgsqlDbType.Real => (OID.FLOAT4OID, OID.FLOAT4ARRAYOID),
+            NpgsqlDbType.Double => (OID.FLOAT8OID, OID.FLOAT8ARRAYOID),
+            NpgsqlDbType.Point => (OID.POINTOID, OID.POINTARRAYOID),
+            NpgsqlDbType.Line => (OID.LINEOID, OID.LINEARRAYOID),
+            NpgsqlDbType.LSeg => (OID.LSEGOID, OID.LSEGARRAYOID),
+            NpgsqlDbType.Box => (OID.BOXOID, OID.BOXARRAYOID),
+            NpgsqlDbType.Polygon => (OID.POLYGONOID, OID.POLYGONARRAYOID),
+            NpgsqlDbType.Path => (OID.PATHOID, OID.PATHARRAYOID),
+            NpgsqlDbType.Circle => (OID.CIRCLEOID, OID.CIRCLEARRAYOID),
+            NpgsqlDbType.Text => (OID.TEXTOID, OID.TEXTARRAYOID),
+            NpgsqlDbType.Char => (OID.BPCHAROID, OID.BPCHARARRAYOID),
+            NpgsqlDbType.Varchar => (OID.VARCHAROID, OID.VARCHARARRAYOID),
+            NpgsqlDbType.Bytea => (OID.BYTEAOID, OID.BYTEAARRAYOID),
+            NpgsqlDbType.Date => (OID.DATEOID, OID.DATEARRAYOID),
+            NpgsqlDbType.Time => (OID.TIMEOID, OID.TIMEARRAYOID),
+            NpgsqlDbType.TimeTz => (OID.TIMETZOID, OID.TIMETZARRAYOID),
+            NpgsqlDbType.Timestamp => (OID.TIMESTAMPOID, OID.TIMESTAMPARRAYOID),
+            NpgsqlDbType.TimestampTz => (OID.TIMESTAMPTZOID, OID.TIMESTAMPTZARRAYOID),
+            NpgsqlDbType.Interval => (OID.INTERVALOID, OID.INTERVALARRAYOID),
+            NpgsqlDbType.MacAddr => (OID.MACADDROID, OID.MACADDRARRAYOID),
+            NpgsqlDbType.MacAddr8 => (OID.MACADDR8OID, OID.MACADDR8ARRAYOID),
+            NpgsqlDbType.Inet => (OID.INETOID, OID.INETARRAYOID),
+            NpgsqlDbType.Cidr => (OID.CIDROID, OID.CIDRARRAYOID),
+            NpgsqlDbType.Money => (OID.MONEYOID, OID.MONEYARRAYOID),
+            NpgsqlDbType.Bit => (OID.BITOID, OID.BITARRAYOID),
+            NpgsqlDbType.Varbit => (OID.VARBITOID, OID.VARBITARRAYOID),
+            NpgsqlDbType.Xml => (OID.XMLOID, OID.XMLARRAYOID),
+            NpgsqlDbType.Json => (OID.JSONOID, OID.JSONARRAYOID),
+            NpgsqlDbType.Uuid => (OID.UUIDOID, OID.UUIDARRAYOID),
+            NpgsqlDbType.IntegerRange => (OID.INT4RANGEOID, OID.INT4RANGEARRAYOID),
+            NpgsqlDbType.BigIntRange => (OID.INT8RANGEOID, OID.INT8RANGEARRAYOID),
+            NpgsqlDbType.TimestampRange => (OID.TSRANGEOID, OID.TSRANGEARRAYOID),
+            NpgsqlDbType.TimestampTzRange => (OID.TSTZRANGEOID, OID.TSTZRANGEARRAYOID),
+            NpgsqlDbType.DateRange => (OID.DATERANGEOID, OID.DATERANGEARRAYOID),
+            _ => throw new NotSupportedException($"No PL/.NET type handler for {type}."),
+        };
+        return (uint)((type & NpgsqlDbType.Array) != 0 ? array : scalar);
     }
 }

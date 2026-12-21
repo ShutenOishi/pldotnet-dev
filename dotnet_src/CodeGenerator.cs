@@ -257,20 +257,6 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        /// <summary>
-        /// Saves the source code if Engine.SaveSourceCode is true.
-        /// </summary>
-        public void SaveSourceCode(string sourceCode, string fileName)
-        {
-            if (Engine.SaveSourceCode)
-            {
-                string path = Path.Combine(Engine.PathToSaveSourceCode, fileName);
-                path = Path.ChangeExtension(path, ".cs");
-                File.WriteAllText(path, sourceCode, Encoding.UTF8);
-            }
-        }
-
-        // This can be considated back into BuildUserHandlerSourceCode be mildly abstracting it
         public string BuildUserTHandlerSourceCode()
         {
             // Check if the file exists
@@ -291,7 +277,6 @@ namespace PlDotNET
             sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
-            this.SaveSourceCode(sourceCode, $"UserTHandler_{this.FuncName}");
 
             return sourceCode;
         }
@@ -330,7 +315,6 @@ namespace PlDotNET
             sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
-            this.SaveSourceCode(sourceCode, $"UserHandler_{this.FuncName}");
 
             return sourceCode;
         }
@@ -503,7 +487,6 @@ namespace PlDotNET
             sourceCode = this.FormatGeneratedCode(sourceCode);
 
             this.PrintSourceCode(sourceCode);
-            this.SaveSourceCode(sourceCode, $"UserFunction_{this.FuncName}");
 
             return sourceCode;
         }
@@ -639,9 +622,9 @@ namespace PlDotNET
                 this.ComplexReturnType = "void";
             }
 
-            this.UserHandlerTemplatePath = "@PLDOTNET_TEMPLATE_DIR/UserHandler.tcs";
-            this.UserTHandlerTemplatePath = "@PLDOTNET_TEMPLATE_DIR/UserTHandler.tcs";
-            this.UserFunctionTemplatePath = "@PLDOTNET_TEMPLATE_DIR/UserFunction.tcs";
+            this.UserHandlerTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserHandler.tcs");
+            this.UserTHandlerTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserTHandler.tcs");
+            this.UserFunctionTemplatePath = Path.Combine(Engine.AssemblyDirectory, "Templates", "UserFunction.tcs");
         }
 
         /// <inheritdoc />

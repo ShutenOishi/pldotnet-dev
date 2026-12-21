@@ -1,34 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
-   <ItemGroup>
-    <Content Remove="Common\**" />
-    <Compile Remove="Common\**" />
-    <EmbeddedResource Remove="Common\**" />
-    <None Remove="Common\**" />
-    <Content Remove="npgsql\**" />
-    <Compile Remove="npgsql\**" />
-    <EmbeddedResource Remove="npgsql\**" />
-    <None Remove="npgsql\**" />
-    <Content Remove="TypeHandlers\**" />
-    <Compile Remove="TypeHandlers\**" />
-    <EmbeddedResource Remove="TypeHandlers\**" />
-    <None Remove="TypeHandlers\**" />
+  <ItemGroup>
+    <Compile Remove="Common/**;TypeHandlers/**" />
+    <Content Include="Templates/*.tcs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.4.0" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="7.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
     <PackageReference Include="Stylecop.Analyzers" Version="1.1.118">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="System.ComponentModel.Primitives" Version="4.3.0" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -36,8 +24,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="npgsql\src\Npgsql\Npgsql.csproj" />
-    <ProjectReference Include="npgsql\test\Npgsql.Tests\Npgsql.Tests.csproj" />
+    <ProjectReference Include="TypeHandlers/PlDotNET.Handlers.csproj" />
   </ItemGroup>
-
 </Project>

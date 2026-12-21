@@ -160,7 +160,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumRangeAttributes().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static unsafe extern void pldotnet_GetDatumRangeAttributes(
                 IntPtr inputDatum,
                 byte* isEmpty,
@@ -171,7 +171,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumRangeBoundAttributes().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static unsafe extern void pldotnet_GetDatumRangeBoundAttributes(
                 IntPtr inputRange,
                 IntPtr* rangeDatum,
@@ -183,7 +183,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumRange().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static unsafe extern IntPtr pldotnet_CreateDatumRange(
             OID rtOid,
             IntPtr lowerDatum,
@@ -197,7 +197,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateEmptyDatumRange().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static unsafe extern IntPtr pldotnet_CreateEmptyDatumRange(OID rangeTypeId);
     }
 

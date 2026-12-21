@@ -37,14 +37,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetInt16().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern short pldotnet_GetInt16(IntPtr datum);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumInt16().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumInt16(short value);
 
         /// <inheritdoc />
@@ -79,14 +79,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetInt32().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern int pldotnet_GetInt32(IntPtr datum);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumInt32().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumInt32(int value);
 
         /// <inheritdoc />
@@ -121,14 +121,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetInt64().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern long pldotnet_GetInt64(IntPtr datum);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumInt64().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumInt64(long value);
 
         /// <inheritdoc />

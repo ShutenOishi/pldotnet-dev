@@ -37,14 +37,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumMoneyAttributes().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern void pldotnet_GetDatumMoneyAttributes(IntPtr datum, ref long value);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumMoney().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumMoney(long value);
 
         /// <summary>

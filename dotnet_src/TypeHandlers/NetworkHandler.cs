@@ -39,14 +39,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumMacAddressAttributes().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern void pldotnet_GetDatumMacAddressAttributes(IntPtr datum, int length, byte[] bytes);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumMacAddress().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumMacAddress(int length, byte[] bytes);
 
         /// <inheritdoc />
@@ -113,14 +113,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDatumInetAttributes().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern void pldotnet_GetDatumInetAttributes(IntPtr datum, ref int nelem, byte[] bytes, ref int netmask);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumInet().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumInet(int length, byte[] bytes, int netmask);
 
         /// <inheritdoc />

@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+*.o
+*.bc
+*.so
+/build/
+/logs/

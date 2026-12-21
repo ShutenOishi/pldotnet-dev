@@ -37,14 +37,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetFloat().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern float pldotnet_GetFloat(IntPtr datum);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumFloat().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumFloat(float value);
 
         /// <inheritdoc />
@@ -79,14 +79,14 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetDouble().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern double pldotnet_GetDouble(IntPtr datum);
 
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumDouble().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumDouble(double value);
 
         /// <inheritdoc />

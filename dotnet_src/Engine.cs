@@ -13,26 +13,16 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
-using System.Data.Common;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Npgsql.Tests;
-using NpgsqlTypes;
-using NUnit.Framework;
 using PlDotNET.Common;
 using PlDotNET.Handler;
 
@@ -63,13 +53,19 @@ namespace PlDotNET
 
         public static bool PrintSourceCode = false;
 
-        public static bool SaveSourceCode = true;
+        internal static readonly string AssemblyDirectory = Path.GetDirectoryName(typeof(Engine).Assembly.Location);
 
-        public static int VerboseLevel = 0;
-
-        public static string PathToSaveSourceCode = "/tmp/PlDotNET/GeneratedCodes";
-
-        public static string PathToTemporaryFiles = "/tmp/PlDotNET/";
+        static Engine()
+        {
+            // Resolve P/Invokes back to the same extension that Postgres loaded.
+            // On Windows the managed and native DLL names differ only in case.
+            string file = OperatingSystem.IsWindows() ? "pldotnet.dll" : "pldotnet.so";
+            IntPtr native = NativeLibrary.Load(Path.GetFullPath(Path.Combine(AssemblyDirectory, "..", file)));
+            IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path) =>
+                name == "pldotnet" ? native : IntPtr.Zero;
+            NativeLibrary.SetDllImportResolver(typeof(Elog).Assembly, Resolve);
+            NativeLibrary.SetDllImportResolver(typeof(OutputResult).Assembly, Resolve);
+        }
 
         public static IDictionary<uint, CachedFunction> FuncBuiltCodeDict = new Dictionary<uint, CachedFunction>();
         public static IDictionary<uint, CachedTrigger> TrigBuiltCodeDict = new Dictionary<uint, CachedTrigger>();
@@ -101,13 +97,13 @@ namespace PlDotNET
             int call_mode,
             IntPtr old_row_result,
             IntPtr new_row_result,
-            string triggerName,
-            string triggerWhen,
-            string triggerLevel,
-            string triggerEvent,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string triggerName,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string triggerWhen,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string triggerLevel,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string triggerEvent,
             int relationId,
-            string tableName,
-            string tableSchema,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string tableSchema,
             IntPtr arguments,
             int nargs);
 
@@ -132,11 +128,11 @@ namespace PlDotNET
             var trustedAssembliesPathsArray = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator);
             List<string> trustedAssembliesPaths = new ();
             trustedAssembliesPaths.AddRange(trustedAssembliesPathsArray);
-            trustedAssembliesPaths.Add(typeof(NpgsqlPoint).Assembly.Location);
+            trustedAssembliesPaths.Add(typeof(OutputResult).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(Elog).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(NullLoggerFactory).Assembly.Location);
             trustedAssembliesPaths.Add(typeof(NpgsqlCommand).Assembly.Location);
-            trustedAssembliesPaths.Add(typeof(CommandTests).Assembly.Location);
+
 
             var neededAssemblies = new[]
             {
@@ -164,19 +160,18 @@ namespace PlDotNET
                 "Microsoft.Extensions.Logging.Abstractions",
                 "Microsoft.CSharp",
                 "Npgsql",
-                "Npgsql.Tests",
-                "NpgsqlTypes",
+                "PlDotNET.Handlers",
                 "PlDotNET.Common",
             };
 
             List<PortableExecutableReference> references = trustedAssembliesPaths
                 .Where(p => neededAssemblies.Contains(Path.GetFileNameWithoutExtension(p)))
+                .Distinct()
                 .Select(p => MetadataReference.CreateFromFile(p))
                 .ToList();
 
             if (memStreamUserFunction != null)
             {
-                references.Add(MetadataReference.CreateFromFile(typeof(OutputResult).Assembly.Location));
                 references.Add(MetadataReference.CreateFromStream(new MemoryStream(memStreamUserFunction.GetBuffer())));
             }
 
@@ -195,11 +190,7 @@ namespace PlDotNET
             if (!compileResult.Success)
             {
                 var sb = new System.Text.StringBuilder();
-                sb.AppendLine($"PL.NET could not compile the following C# generated code:");
-                sb.AppendLine($"**********");
-                sb.AppendLine($"{sourceCode}");
-                sb.AppendLine($"**********");
-                sb.AppendLine($"Here are the compilation results:");
+                sb.AppendLine("PL/.NET C# compilation failed.");
                 foreach (var diagnostic in compileResult.Diagnostics)
                 {
                     sb.AppendLine(diagnostic.ToString());
@@ -234,12 +225,37 @@ namespace PlDotNET
                 IntPtr body,
                 [MarshalAs(UnmanagedType.I1)] bool supportNullInput)
         {
+            try
+            {
+                return CompileCore(functionId, name, returnTypeId, retset, is_trigger, paramNames,
+                    paramTypes, paramModes, num_output_values, body, supportNullInput);
+            }
+            catch (Exception e)
+            {
+                Elog.Warning($"PL/.NET compilation failed: {e.GetType().Name}: {e.Message}");
+                return 1;
+            }
+        }
+
+        private static unsafe int CompileCore(
+                uint functionId,
+                IntPtr name,
+                uint returnTypeId,
+                bool retset,
+                bool is_trigger,
+                IntPtr paramNames,
+                uint* paramTypes,
+                byte* paramModes,
+                int num_output_values,
+                IntPtr body,
+                bool supportNullInput)
+        {
             // User function Data
-            string funcName = Marshal.PtrToStringAuto(name);
-            string auxParameters = Marshal.PtrToStringAuto(paramNames);
+            string funcName = Marshal.PtrToStringUTF8(name);
+            string auxParameters = Marshal.PtrToStringUTF8(paramNames);
             string[] paramNameArray = auxParameters == null ? Array.Empty<string>() : auxParameters.Split(" ");
             uint[] paramTypeArray = auxParameters == null ? Array.Empty<uint>() : new ReadOnlySpan<uint>(paramTypes, paramNameArray.Length).ToArray();
-            string funcBody = Marshal.PtrToStringAuto(body);
+            string funcBody = Marshal.PtrToStringUTF8(body);
             byte[] paramModeArray = Array.Empty<byte>();
 
             paramModeArray = (paramModes != null) ? new ReadOnlySpan<byte>(paramModes, paramNameArray.Length).ToArray() : paramModeArray;
@@ -248,17 +264,6 @@ namespace PlDotNET
             if (!CheckSupportedTypes(returnTypeId, paramTypeArray))
             {
                 Elog.Warning($"Unsupported return type: {returnTypeId}");
-                return 1;
-            }
-
-            // Check the directories access. They need to be 0700.
-            try
-            {
-                CheckDirectoriesAccess();
-            }
-            catch (Exception e)
-            {
-                Elog.Warning($"Error encountered when executing CheckDirectoriesAccess(): {e.GetType().Name}: {e.Message}");
                 return 1;
             }
 
@@ -348,13 +353,10 @@ namespace PlDotNET
 
             // Load the assemblies into AssemblyLoadContext
             AssemblyLoadContext userAlc = new ($"UserFunction_{functionId}", true);
-            _ = userAlc.LoadFromAssemblyPath(typeof(NpgsqlCommand).Assembly.Location); // Npgsql Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(NpgsqlPoint).Assembly.Location); // NpgsqlTypes Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(NullLoggerFactory).Assembly.Location); // Logging Abstractions Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(Elog).Assembly.Location); // PlDotNET.Common Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(OutputResult).Assembly.Location); // PlDotNET.Handlers Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(CommandTests).Assembly.Location); // Npgsql.Tests Assembly
-            _ = userAlc.LoadFromAssemblyPath(typeof(NUnitAttribute).Assembly.Location); // MonoTouch.NUnitLite Assembly
+            // Share the host's dependencies, including Npgsql's CLR types and
+            // the native resolvers. Only generated assemblies are collectible.
+            userAlc.Resolving += (_, name) =>
+                AssemblyLoadContext.GetLoadContext(typeof(Engine).Assembly).LoadFromAssemblyName(name);
             _ = userAlc.LoadFromStream(new MemoryStream(memUserFunction.GetBuffer())); // UserFunction Assembly
             Assembly userHandlerAssembly = userAlc.LoadFromStream(new MemoryStream(memUserHandler.GetBuffer())); // UserHandler Assembly
 
@@ -417,7 +419,7 @@ namespace PlDotNET
             }
             else
             {
-                string userAssemblyPath = userFunctionCode.Split(":")[0];
+                string userAssemblyPath = userFunctionCode[..userFunctionCode.LastIndexOf(':')];
                 using var fs = File.Open(userAssemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 fs.CopyTo(memUserFunction);
             }
@@ -526,20 +528,9 @@ namespace PlDotNET
             {
                 string[] argumentArray = new string[nargs];
 
-                // for (int i = 0; i < nargs; i++)
-                // {
-                    // argumentArray[i] = Marshal.PtrToStringAnsi(arguments[i]);
-                // }
-                char** args = (char**)arguments.ToPointer();
-                if (args == null)
-                {
-                    throw new SystemException($"Got null trigger argument pointer from C");
-                }
-
                 for (int i = 0; i < nargs; i++)
                 {
-                    char* currentArgPtr = args[i];
-                    argumentArray[i] = Marshal.PtrToStringAnsi((IntPtr)currentArgPtr);
+                    argumentArray[i] = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(arguments, i * IntPtr.Size));
                 }
 
                 // Create TriggerData object using the provided parameters
@@ -709,10 +700,10 @@ namespace PlDotNET
         /// <returns>
         /// Returns true if the user provides a valid assembly, that is, 'UserAssembly.dll:UserNamespace.UserClass!FunctionName'.
         /// </returns>
-        public static bool ValidateUserAssembly(string code)
-        {
-            return Regex.IsMatch(code, @"^([-/.a-zA-Z0-9]+.dll):([a-zA-Z0-9.]+)!([a-zA-Z0-9]+)$");
-        }
+        public static bool ValidateUserAssembly(string code) => AssemblySpec.IsMatch(code);
+
+        private static readonly Regex AssemblySpec = new (
+            @"^([^\r\n]+\.dll):([\w.]+)!(\w+)$", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// Checks if the user provides a valid Assembly. If so, modify the arguments with the assembly path, namespace and class names, and the method name.
@@ -722,83 +713,18 @@ namespace PlDotNET
         /// </returns>
         public static bool GetInformationFromUserAssembly(string code, ref string assemblyPath, ref string namespaceAndClass, ref string methodName)
         {
-            Regex regex = new ("^([-/.a-zA-Z0-9]+.dll):([a-zA-Z0-9.]+)!([a-zA-Z0-9]+)$");
-            if (!regex.IsMatch(code))
+            Match match = AssemblySpec.Match(code);
+            if (!match.Success)
             {
                 return false;
             }
 
-            string[] matches = regex.Split(code);
-            assemblyPath = matches[1];
-            namespaceAndClass = matches[2];
-            methodName = matches[3];
+            assemblyPath = match.Groups[1].Value;
+            namespaceAndClass = match.Groups[2].Value;
+            methodName = match.Groups[3].Value;
             return true;
         }
 
-        /// <summary>
-        /// Check the access of the specified directories.
-        /// </summary>
-        /// <exception cref="SystemException">Thrown if the source code directory or the temporary files directory does not have a mode of 0700.</exception>
-        public static void CheckDirectoriesAccess()
-        {
-            // Check the access of the directory to save the source codes.
-            if (Engine.SaveSourceCode)
-            {
-                if (!Directory.Exists(Engine.PathToSaveSourceCode))
-                {
-                    // Create the directory if it doesn't exist
-                    Directory.CreateDirectory(Engine.PathToSaveSourceCode);
-                }
-
-                if (!CheckDirectoryMode(Engine.PathToSaveSourceCode))
-                {
-                    // Throw an exception if the directory doesn't have the correct mode
-                    throw new SystemException($"Please specify a directory where the source codes can be saved and the directory must have a mode of 0700; current directory, '{Engine.PathToSaveSourceCode}', is no good.");
-                }
-            }
-
-            // Check the access of the temporary files directory
-            if (!Directory.Exists(Engine.PathToTemporaryFiles))
-            {
-                // Create the directory if it doesn't exist
-                Directory.CreateDirectory(Engine.PathToTemporaryFiles);
-            }
-
-            if (!CheckDirectoryMode(Engine.PathToTemporaryFiles))
-            {
-                // Throw an exception if the directory doesn't have the correct mode
-                throw new SystemException($"Please specify a directory where the temporary files can be saved and the directory must have a mode of 0700; current directory, '{Engine.PathToTemporaryFiles}', is no good.");
-            }
-        }
-
-        /// <summary>
-        /// Check the mode of the specified directory.
-        /// </summary>
-        /// <param name="path">The path to the directory.</param>
-        /// <returns>True if the mode of the directory is 0700, false otherwise.</returns>
-        public static bool CheckDirectoryMode(string path)
-        {
-            // Get the mode of the specified directory
-            string mode = string.Empty;
-
-            // Execute the "stat" command to get information about the directory
-            Process p = new ();
-            p.StartInfo.FileName = "/usr/bin/stat";
-            p.StartInfo.Arguments = path;
-            p.StartInfo.UseShellExecute = false;
-            p.StartInfo.RedirectStandardOutput = true;
-            p.Start();
-
-            // Read the output of the "stat" command
-            string output = p.StandardOutput.ReadToEnd();
-
-            // Use a regular expression to parse the output and extract the mode
-            Match m = Regex.Match(output, @"Access:\s+\(([0-9]+)/");
-            mode = m.Success ? mode = m.Groups[1].Value : mode;
-
-            // If Linux mode didn't work, then we do Mac mode
-            return (mode == "0700") || output.Contains("drwx------");
-        }
     }
 
 #nullable enable

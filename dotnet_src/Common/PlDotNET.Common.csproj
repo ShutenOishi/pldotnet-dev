@@ -3,7 +3,7 @@
   <PropertyGroup>
     <Authors>Brick Abode</Authors>
     <Description>PlDotNET.Common contains the classes and methods that user can access through plcsharp.</Description>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
@@ -20,6 +20,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\npgsql\src\Npgsql\NpgsqlTypes\NpgsqlTypes.csproj" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
   </ItemGroup>
 </Project>

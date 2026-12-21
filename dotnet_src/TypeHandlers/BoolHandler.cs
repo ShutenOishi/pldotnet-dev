@@ -37,7 +37,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_GetBoolean().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         [return: MarshalAs(UnmanagedType.I1)]
         public static extern bool pldotnet_GetBoolean(IntPtr datum);
 
@@ -45,7 +45,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_CreateDatumBoolean().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern IntPtr pldotnet_CreateDatumBoolean(bool value);
 
         /// <inheritdoc />

@@ -78,7 +78,7 @@ namespace PlDotNET.Common
         /// C function declared in pldotnet_main.h.
         /// See ::pldotnet_Elog().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
-        private static extern void pldotnet_Elog(int level, string nessage);
+        [DllImport("pldotnet")]
+        private static extern void pldotnet_Elog(int level, [MarshalAs(UnmanagedType.LPUTF8Str)] string message);
     }
 }

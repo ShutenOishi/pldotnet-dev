@@ -13,7 +13,7 @@
 // </copyright>
 using System;
 using System.Net.NetworkInformation; // for Macaddr
-using System.Reflection;
+using Npgsql;
 using System.Runtime.InteropServices;
 using System.Text;
 using NpgsqlTypes;
@@ -36,24 +36,19 @@ namespace PlDotNET.Handler
     [OIDHandler(OID.RECORDOID, OID.RECORDARRAYOID)]
     public class RecordHandler : ObjectTypeHandler<object[]>
     {
-        /// <summary>
-        /// A type reference for the NpgsqlParameter type defined in different project.
-        /// </summary>
-        private static Type npgsqlParameterType = Assembly.Load("Npgsql").GetType("Npgsql.NpgsqlParameter");
-
         public RecordHandler()
         {
             this.ElementOID = OID.RECORDOID;
             this.ArrayOID = OID.RECORDARRAYOID;
         }
 
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
-        public static extern unsafe void pldotnet_ResizeResult(IntPtr output, int length);
+        [DllImport("pldotnet")]
+        public static extern unsafe void pldotnet_ResizeResult(IntPtr output, nuint length);
 
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern int pldotnet_GetResultLength(IntPtr result);
 
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern int pldotnet_GetResult(
                               IntPtr result,
                               int offset,
@@ -61,7 +56,7 @@ namespace PlDotNET.Handler
                               [MarshalAs(UnmanagedType.U1)] out bool is_null,
                               out OID oid);
 
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern int pldotnet_GetRecordAttributes(
                                 IntPtr recordDatum,
                                 int numAttrs,
@@ -69,37 +64,13 @@ namespace PlDotNET.Handler
                                 byte[] isNull,
                                 OID[] oid);
 
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern int pldotnet_GetNumberOfRecordAttributes(IntPtr result);
 
         public static (NpgsqlDbType, object) GetNpgsqlTypeAndValue(object obj)
         {
-            if (obj != null && npgsqlParameterType.IsInstanceOfType(obj))
-            {
-                // Extract NpgsqlDbType and Value properties
-                PropertyInfo npgsqlDbTypeProperty = npgsqlParameterType.GetProperty("NpgsqlDbType");
-                PropertyInfo valueProperty = npgsqlParameterType.GetProperty("Value");
-
-                NpgsqlDbType npgsqlDbType = (NpgsqlDbType)npgsqlDbTypeProperty.GetValue(obj);
-                object value = valueProperty.GetValue(obj);
-
-                return (npgsqlDbType, value);
-            }
-            else
-            {
-                // Create an NpgsqlParameter instance dynamically
-                ConstructorInfo npgsqlParameterCtor = npgsqlParameterType.GetConstructor(new Type[] { typeof(string), typeof(object) });
-                object npgsqlParameterInstance = npgsqlParameterCtor.Invoke(new object[] { "name", obj });
-
-                // Extract NpgsqlDbType and Value properties
-                PropertyInfo npgsqlDbTypeProperty = npgsqlParameterType.GetProperty("NpgsqlDbType");
-                PropertyInfo valueProperty = npgsqlParameterType.GetProperty("Value");
-
-                NpgsqlDbType npgsqlDbType = (NpgsqlDbType)npgsqlDbTypeProperty.GetValue(npgsqlParameterInstance);
-                object value = valueProperty.GetValue(npgsqlParameterInstance);
-
-                return (npgsqlDbType, value);
-            }
+            var parameter = obj as NpgsqlParameter ?? new NpgsqlParameter { Value = obj };
+            return (parameter.NpgsqlDbType, parameter.Value);
         }
 
 #nullable enable
@@ -202,9 +173,13 @@ namespace PlDotNET.Handler
         /// <param name="offset">The offset at which to set the field value.</param>
         public bool OutputSetField(object value, IntPtr output, int offset)
         {
-            var (datum, oid) = SingleValueOutput(value);
-
-            OutputResult.SetDatumResult(datum, false, output, offset, (uint)oid);
+            // A trigger has a declared column type, even for SQL NULL and
+            // ambiguous CLR types (e.g. text/varchar, timestamp/timestamptz).
+            pldotnet_GetResult(output, offset, out _, out _, out OID oid);
+            object? field = value is NpgsqlParameter parameter ? parameter.Value : value;
+            bool isNull = field is null or DBNull;
+            IntPtr datum = isNull ? IntPtr.Zero : DatumConversion.OutputNullableValue(oid, field);
+            OutputResult.SetDatumResult(datum, isNull, output, offset, (uint)oid);
             return true;
         }
 
@@ -220,7 +195,7 @@ namespace PlDotNET.Handler
                 return true;
             }
 
-            pldotnet_ResizeResult(output, values.Length);
+            pldotnet_ResizeResult(output, (nuint)values.Length);
 
             for (int i = 0; i < values.Length; i++)
             {
@@ -232,15 +207,7 @@ namespace PlDotNET.Handler
                 }
                 else
                 {
-                    bool isNull = false;
-
-                    // If the value is an NpgsqlParameter, extract the Value property to check for null
-                    if (npgsqlParameterType.IsInstanceOfType(values[i]))
-                    {
-                        object? value = npgsqlParameterType.GetProperty("Value")?.GetValue(values[i]);
-                        isNull = value == null || DBNull.Value.Equals(value);
-                    }
-
+                    bool isNull = values[i] is NpgsqlParameter { Value: null or DBNull };
                     var (datum, oid) = SingleValueOutput(values[i]);
                     OutputResult.SetDatumResult(datum, isNull, output, i, (uint)oid);
                 }

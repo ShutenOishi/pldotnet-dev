@@ -747,7 +747,7 @@ namespace PlDotNET.Handler
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_SetResult().
         /// </summary>
-        [DllImport("@PKG_LIBDIR/pldotnet.so")]
+        [DllImport("pldotnet")]
         public static extern unsafe int pldotnet_SetResult(IntPtr output, int offset, IntPtr value, bool isnull, uint oid);
 
         /// <summary>
