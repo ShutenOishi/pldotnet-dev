@@ -19,7 +19,11 @@
 #include <utils/cash.h>
 #include <utils/date.h>
 #include <utils/geo_decls.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
 #include <sys/socket.h>
+#endif
 #include <utils/inet.h>
 #include <utils/lsyscache.h>
 #include <utils/numeric.h>
@@ -253,7 +257,7 @@ void pldotnet_GetDatumMoneyAttributes(void *datum, int64_t *value) {
     *value = orig_c;
 }
 
-void pldotnet_GetDatumVarBitAttributes(void *datum, int32_t *len, bits8 **dat) {
+void pldotnet_GetDatumVarBitAttributes(void *datum, int32_t *len, uint8 **dat) {
     VarBit *orig_vb = DatumGetVarBitP((Datum)datum);
     *len = orig_vb->bit_len;
     *dat = &orig_vb->bit_dat[0];
@@ -305,7 +309,7 @@ void pldotnet_GetArrayAttributes(void *datum, int32_t *typeId, int32_t *nDims,
     int32_t i;
 
     *nDims = ARR_NDIM(array);
-    Assert(ndim <= MAXDIM);
+    Assert(*nDims <= MAXDIM);
     *nullmap = ARR_NULLBITMAP(array);
     *typeId = ARR_ELEMTYPE(array);
 
@@ -323,7 +327,7 @@ int32_t pldotnet_GetArrayDatum(Datum arrayDatum, Datum *results, int32_t nElems,
     int32_t ndim = ARR_NDIM(array);
     int32_t *dims = ARR_DIMS(array);
     char *dataptr = ARR_DATA_PTR(array);
-    bits8 *bitmap = ARR_NULLBITMAP(array);
+    uint8 *bitmap = ARR_NULLBITMAP(array);
     int32_t bitmask = 1;
     int32_t computed_nelems = 1;
     int32_t i;
@@ -671,7 +675,7 @@ Datum pldotnet_CreateDatumMoney(int64_t value) {
     return CashGetDatum(new_m);
 }
 
-Datum pldotnet_CreateDatumVarBit(int32_t len, bits8 *dat) {
+Datum pldotnet_CreateDatumVarBit(int32_t len, uint8 *dat) {
     size_t size = VARBITTOTALLEN(len);
     VarBit *new_vb = (VarBit *)palloc(size);
     SET_VARSIZE(new_vb, size);

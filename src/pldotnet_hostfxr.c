@@ -15,160 +15,83 @@
 
 #include "pldotnet_hostfxr.h"
 
-#include <assert.h>
+#ifdef _WIN32
+#define LOAD_SYMBOL GetProcAddress
+#else
 #include <dlfcn.h>
-#include <limits.h>
-#include <postgres.h>
-#include <stdio.h>
+#define LOAD_SYMBOL dlsym
+#endif
 
-#define nullptr ((void *)0)
-#define MAX_PATH PATH_MAX
+/* hostfxr uses UTF-16 on Windows. The installation path comes from
+ * PostgreSQL's native executable path, not from SQL text. */
+static const char_t *host_string(const char *value) {
+#ifdef _WIN32
+    int length = MultiByteToWideChar(CP_ACP, 0, value, -1, NULL, 0);
+    char_t *result = palloc(sizeof(char_t) * length);
 
-/*
- * START: declaring functions
- */
-
-/** @brief Loads dotnet using the HostFXR.  HostFXR "finds and resolves
- * the runtime and all the frameworks the app needs", which in our
- * case is via `nethost`, "which is used by native apps (any app
- * which is not .NET Core) to load .NET Core code dynamically"
- *
- * See these URLs for more background:
- * https://github.com/dotnet/runtime/blob/main/docs/design/features/host-components.md
- * https://github.com/dotnet/runtime/blob/main/docs/design/features/sharedfx-lookup.md
- *
- * @return 1 on success, 0 on failure
- */
-extern int pldotnet_LoadHostfxr(void);
-
-/*
- * END: declaring functions
- */
-
-/*
- * START: declaring variables
- */
-
-static hostfxr_initialize_for_runtime_config_fn init_fptr;
-static hostfxr_set_runtime_property_value_fn set_runtime_properties_ptr;
-static hostfxr_get_runtime_delegate_fn get_delegate_fptr;
-static hostfxr_close_fn close_fptr;
-
-/*
- * END: declaring variables
- */
-
-/*
- * START: implementing functions
- */
-
-static void *pldotnet_dlopen(const char *path) {
-    /* Allows us to add windows support later */
-    return dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+    if (!length || !MultiByteToWideChar(CP_ACP, 0, value, -1, result, length))
+        elog(ERROR, "pldotnet: invalid host path or method name");
+    return result;
+#else
+    return value;
+#endif
 }
 
-static void *pldotnet_dlsym(void *handle, const char *symbol) {
-    /* Allows us to add windows support later */
-    return dlsym(handle, symbol);
-}
-
-// Returns 0 on success, (other) on error
-static int pldotnet_GetHostFxrPath(char_t *buffer, size_t bufferSize) {
-    FILE *out = popen(
-        "dpkg -L dotnet-hostfxr-6.0 | grep libhostfxr.so | head -1 | xargs "
-        "dirname",
-        "r");
-    const char *aux = "/libhostfxr.so";
-    size_t currentLength;
-    int written;
-
-    if (NULL == out) { return -11; }
-
-    while (fgets(buffer, bufferSize, out) != NULL) puts(buffer);
-    buffer[strlen(buffer) - 1] = '\0';  // Removing the newline character
-    currentLength = strlen(buffer);
-
-    // Using snprintf to append the `aux` string
-    written = snprintf(buffer + currentLength,
-                       bufferSize - currentLength,
-                       "%s",
-                       aux);
-    pclose(out);
-    if ((written < 0) || (written >= bufferSize - currentLength)) {
-        return -2;  // Indicate an snprintf error
-    }
-    return 0;
-}
-
-
-int pldotnet_LoadHostfxr(void) {
-    void *lib;
-    /* Pre-allocate a large buffer for the path to hostfxr */
-    char_t hostfxr_path[MAX_PATH];
-    size_t buffer_size = sizeof(hostfxr_path) / sizeof(char_t);
-
-    if (get_hostfxr_path(hostfxr_path, &buffer_size, nullptr) != 0)
-        if (pldotnet_GetHostFxrPath(hostfxr_path, buffer_size) != 0)
-            return 0;
-
-    /* Load hostfxr and get desired exports */
-    lib = pldotnet_dlopen(hostfxr_path);
-    init_fptr = (hostfxr_initialize_for_runtime_config_fn)pldotnet_dlsym(
-        lib, "hostfxr_initialize_for_runtime_config");
-    get_delegate_fptr = (hostfxr_get_runtime_delegate_fn)pldotnet_dlsym(
-        lib, "hostfxr_get_runtime_delegate");
-    set_runtime_properties_ptr =
-        (hostfxr_set_runtime_property_value_fn)pldotnet_dlsym(
-            lib, "hostfxr_set_runtime_property_value");
-    close_fptr = (hostfxr_close_fn)pldotnet_dlsym(lib, "hostfxr_close");
-
-    return (init_fptr && get_delegate_fptr && set_runtime_properties_ptr &&
-            close_fptr);
-}
-
-load_assembly_and_get_function_pointer_fn GetNetLoadAssemblySetup(
-    const char_t *config_path, const char_t *host_base_path) {
+dotnet_loader pldotnet_LoadRuntime(const char *config_path) {
+    char_t path[MAXPGPATH];
+    size_t size = lengthof(path);
+    hostfxr_initialize_for_runtime_config_fn initialize;
+    hostfxr_get_runtime_delegate_fn get_delegate;
+    hostfxr_close_fn close_context;
+    hostfxr_handle context = NULL;
+    void *loader = NULL;
     int rc;
-    static void *load_assembly_and_get_function_pointer = nullptr;
-    hostfxr_handle cxt = nullptr;
+#ifdef _WIN32
+    HMODULE lib;
+#else
+    void *lib;
+#endif
 
-    if (load_assembly_and_get_function_pointer != nullptr)
-        return load_assembly_and_get_function_pointer;
+    rc = get_hostfxr_path(path, &size, NULL);
+    if (rc != 0)
+        elog(ERROR, "pldotnet: get_hostfxr_path failed (0x%x), check DOTNET_ROOT", rc);
 
-    rc = init_fptr(config_path, nullptr, &cxt);
+#ifdef _WIN32
+    lib = LoadLibraryW(path);
+    if (!lib)
+        elog(ERROR, "pldotnet: LoadLibraryW(hostfxr) failed (%lu)", GetLastError());
+#else
+    lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) elog(ERROR, "pldotnet: dlopen(hostfxr) failed: %s", dlerror());
+#endif
+    initialize = (hostfxr_initialize_for_runtime_config_fn)
+        LOAD_SYMBOL(lib, "hostfxr_initialize_for_runtime_config");
+    get_delegate = (hostfxr_get_runtime_delegate_fn)
+        LOAD_SYMBOL(lib, "hostfxr_get_runtime_delegate");
+    close_context = (hostfxr_close_fn)LOAD_SYMBOL(lib, "hostfxr_close");
+    if (!initialize || !get_delegate || !close_context)
+        elog(ERROR, "pldotnet: hostfxr is missing a required entry point");
 
-    if (rc > 1 || rc < 0 || cxt == nullptr) {
-        fprintf(stderr, "Init failed: %x\n", rc);
-        close_fptr(cxt);
-        return nullptr;
-    }
+    rc = initialize(host_string(config_path), NULL, &context);
+    if (rc < 0 || !context)
+        elog(ERROR, "pldotnet: cannot initialize %s (0x%x)", config_path, rc);
 
-    if (nullptr != host_base_path)
-        set_runtime_properties_ptr(cxt, "APP_CONTEXT_BASE_DIRECTORY",
-                                   (char *)host_base_path);
-
-    /* Get the load assembly function pointer */
-    rc = get_delegate_fptr(cxt, hdt_load_assembly_and_get_function_pointer,
-                           &load_assembly_and_get_function_pointer);
-    close_fptr(cxt);
-
-    if (rc != 0 || load_assembly_and_get_function_pointer == nullptr)
-        elog(ERROR, "Get delegate failed: %x\n", rc);
-
-    return (load_assembly_and_get_function_pointer_fn)
-        load_assembly_and_get_function_pointer;
+    rc = get_delegate(context, hdt_load_assembly_and_get_function_pointer, &loader);
+    close_context(context);
+    if (rc != 0 || !loader)
+        elog(ERROR, "pldotnet: cannot get .NET assembly loader (0x%x)", rc);
+    return (dotnet_loader)loader;
 }
 
-bool pldotnet_LoadHostFxrIfNeeded(void) {
-    static bool hostfxr_loaded = false;
+void *pldotnet_BindMethod(dotnet_loader loader, const char *library_path,
+                          const char *type, const char *method,
+                          const char *delegate_type) {
+    void *target = NULL;
+    int rc = loader(host_string(library_path), host_string(type),
+                    host_string(method), host_string(delegate_type), NULL, &target);
 
-    if (!hostfxr_loaded) {
-        hostfxr_loaded = pldotnet_LoadHostfxr();
-    }
-
-    return hostfxr_loaded;
+    if (rc != 0 || !target)
+        elog(ERROR, "pldotnet: cannot bind %s from %s (0x%x)",
+             method, library_path, rc);
+    return target;
 }
-
-/*
- * END: implementing functions
- */

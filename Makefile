@@ -5,47 +5,12 @@ PYTHON ?= python3
 SED ?= sed
 DBUSER ?= postgres
 
-# General
-# Get installed dotnet host host
-DOTNET_VER = $(shell dotnet --info | grep 'Host' -A 3 | $(SED) -n 's/Version: \(.*\)/\1/p' | xargs)
-
-PLDOTNET_ENGINE_DIR = -DPLDOTNET_ENGINE_DIR=$(PLDOTNET_ENGINE_ROOT)/PlDotNET
-PLDOTNET_TEMPLATE_DIR = $(PLDOTNET_ENGINE_ROOT)/PlDotNET/Templates
-
-# Linux support
-ifeq ($(UNAME), Linux)
-	DOTNET_HOSTDIR ?= $(shell dpkg -L dotnet-apphost-pack-6.0 | grep hostfxr.h | head -1 | xargs dirname)
-	DOTNET_LIBDIR  ?= $(shell dpkg -L dotnet-apphost-pack-6.0 | grep hostfxr.h | head -1 | xargs dirname)
-	DOTNET_HOSTLIB ?= -L$(DOTNET_LIBDIR) -lnethost -Wl,-rpath $(DOTNET_LIBDIR)
-	PLDOTNET_ENGINE_ROOT ?= /var/lib
-	PG_CONFIG = pg_config
-	PKG_LIBDIR = $(shell $(PG_CONFIG) --pkglibdir)
-	PG_INCDIR = $(shell $(PG_CONFIG) --includedir-server )
-endif
-
-# OSX support
-ifeq ($(UNAME), Darwin)
-	SED=gsed
-	DBUSER=$(USER)
-	DOTNET_HOSTDIR ?= $(shell find /usr/local/share/dotnet -name hostfxr.h | head -1 | xargs dirname)
-	DOTNET_LIBDIR  ?= $(shell find /usr/local/share/dotnet -name hostfxr.h | head -1 | xargs dirname)
-	DOTNET_HOSTLIB ?= -L$(DOTNET_LIBDIR) -Wl,-rpath,$(DOTNET_LIBDIR) -lglib-2.0 -lnethost
-	PLDOTNET_ENGINE_ROOT = $(HOME)/dev/pldotnet/tmp/dotnet_install
-	PG_CONFIG = $(HOME)/postgresql-15/bin/pg_config
-	PKG_LIBDIR = $(HOME)/postgresql-15/lib/
-	PG_INCDIR = $(HOME)/postgresql-15/include/server
-endif
-
-GLIB_INC := `pkg-config --cflags --libs glib-2.0`
-
-ifeq ("$(shell echo $(USE_DOTNETBUILD) | tr A-Z a-z)", "true")
-	DEFINE_DOTNET_BUILD := -DUSE_DOTNETBUILD
-else
-	BUILD_PLDOTNET_PROJECT := dotnet build $(PLDOTNET_ENGINE_ROOT)/PlDotNET -c Release
-endif
-
-PG_VER = $(shell pg_config --version | grep -Po '(?<=SQL )[0-9]+')
-PG_10_OR_12PLUS = $(shell if [ ${PG_VER}  -lt "12" ]; then echo '10';  else echo '12plus'; fi)
+# PGXS build for Unix hosts. Use CMake on Windows.
+PG_CONFIG ?= pg_config
+DOTNET_ROOT ?= $(shell dirname "$$(realpath "$$(command -v dotnet)")")
+DOTNET_RID ?= $(shell dotnet --info | awk '/RID:/ {print $$2; exit}')
+DOTNET_HOSTDIR ?= $(lastword $(sort $(wildcard $(DOTNET_ROOT)/packs/Microsoft.NETCore.App.Host.$(DOTNET_RID)/11.*/runtimes/$(DOTNET_RID)/native)))
+PKG_LIBDIR = $(shell $(PG_CONFIG) --pkglibdir)
 
 MODULE_big = pldotnet
 EXTENSION = pldotnet
@@ -53,41 +18,21 @@ DATA = pldotnet--0.9.sql
 
 OBJS = src/pldotnet_hostfxr.o src/pldotnet.o src/pldotnet_conversions.o src/pldotnet_main.o src/pldotnet_spi.o
 
-PG_CPPFLAGS = -I$(DOTNET_HOSTDIR) -I$(PG_INCDIR) $(GLIB_INC) \
-			  -Iinc -DLINUX $(DEFINE_DOTNET_BUILD) $(PLDOTNET_ENGINE_DIR) \
-			  -DPKG_LIBDIR=$(PKG_LIBDIR)
-PGXS = $(shell $(PG_CONFIG) --pgxs)
-
-ifeq ($(UNAME), Darwin)
-	PG_CPPFLAGS = -isystem $(DOTNET_HOSTDIR) -isystem $(PG_INCDIR) $(GLIB_INC) \
-			  -Iinc -DLINUX $(DEFINE_DOTNET_BUILD) $(PLDOTNET_ENGINE_DIR) \
-			  -DPKG_LIBDIR=$(PKG_LIBDIR)
-	PGXS = $(HOME)/postgresql-15/lib/pgxs/src/makefiles/pgxs.mk
+PG_CPPFLAGS = -I"$(DOTNET_HOSTDIR)"
+SHLIB_LINK = "$(DOTNET_HOSTDIR)/libnethost.a" -lstdc++
+ifeq ($(UNAME), Linux)
+	SHLIB_LINK += -ldl
 endif
-
-SHLIB_LINK = $(DOTNET_HOSTLIB) $(GLIB_INC)
 
 CURRENT_DIR = $(shell pwd)
-
+PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
-CP_CHOWN = cp -R dotnet_src $(PLDOTNET_ENGINE_ROOT)/PlDotNET
-ifeq ($(UNAME), Linux)
-	CP_CHOWN += && chown -R postgres $(PLDOTNET_ENGINE_ROOT)/PlDotNET
-endif
-
-pldotnet-install: pldotnet-uninstall install
-	$(CP_CHOWN)
-	$(SED) -i 's/@PKG_LIBDIR/$(shell echo $(PKG_LIBDIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/*.cs
-	$(SED) -i 's/@PKG_LIBDIR/$(shell echo $(PKG_LIBDIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/Common/*.cs
-	$(SED) -i 's/@PKG_LIBDIR/$(shell echo $(PKG_LIBDIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/TypeHandlers/*.cs
-	$(SED) -i 's/@PKG_LIBDIR/$(shell echo $(PKG_LIBDIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/npgsql/src/Npgsql/PlDotNET/*.cs
-	$(SED) -i 's/@PLDOTNET_TEMPLATE_DIR/$(shell echo $(PLDOTNET_TEMPLATE_DIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/CodeGenerator.cs
-	$(SED) -i 's/@PLDOTNET_TEMPLATE_DIR/$(shell echo $(PLDOTNET_TEMPLATE_DIR) | $(SED) 's/\//\\\//g')/' $(PLDOTNET_ENGINE_ROOT)/PlDotNET/Engine.cs
-	$(BUILD_PLDOTNET_PROJECT)
+pldotnet-install: install
+	dotnet publish dotnet_src/PlDotNET.csproj -c Release -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed"
 
 pldotnet-uninstall: uninstall
-	rm -rf $(PLDOTNET_ENGINE_ROOT)/PlDotNET
+	rm -rf "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed"
 
 pldotnet-build-debian-packages:
 	$(MAKE) documentation

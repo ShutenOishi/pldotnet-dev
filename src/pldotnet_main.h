@@ -23,7 +23,9 @@
 #include <commands/trigger.h>
 #include <executor/spi.h>  // For SPI_getrelname and SPI_getnspname
 #include <funcapi.h>
-#include <glib.h>
+#include <miscadmin.h>
+#include <utils/guc.h>
+#include <utils/hsearch.h>
 #include <utils/array.h>
 #include <utils/builtins.h>
 #include <utils/fmgrprotos.h>
@@ -37,15 +39,7 @@
 #include "pldotnet_hostfxr.h"
 #include "pldotnet_spi.h"
 
-#define QUOTE(name) #name
-#define STR(macro) QUOTE(macro)
-
-extern PGDLLIMPORT bool check_function_bodies;
-
-extern GHashTable *procedures;
-
-extern char *root_path;
-extern char *dnldir;
+extern HTAB *procedures;
 
 /**
  * @brief Writes formatted output to a string using snprintf and checks if the
@@ -89,11 +83,13 @@ typedef struct MemoryContextWrapper {
     MemoryContext curr;
 } MemoryContextWrapper;
 
-typedef struct pldotnet_PathConfig {
-    char prefix[MAXPGPATH];
-    char config_path[MAXPGPATH];
-    char library_path[MAXPGPATH];
-} pldotnet_PathConfig;
+/* No pointers to catalog tuples or call-local storage in the cache. */
+typedef struct pldotnet_CacheEntry {
+    Oid oid;
+    TransactionId xmin;
+    ItemPointerData tid;
+    int num_output_values;
+} pldotnet_CacheEntry;
 
 typedef struct pldotnet_Result {
     size_t length;
@@ -151,7 +147,7 @@ extern PGDLLEXPORT int pldotnet_GetResult(pldotnet_Result *output, int offset,
  *
  * @return The datum that can be stored in a PostgreSQL table.
  */
-extern Datum plcsharp_call_handler(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum plcsharp_call_handler(PG_FUNCTION_ARGS);
 
 /**
  * @brief The inline_handler will be called to execute an anonymous code
@@ -162,7 +158,7 @@ extern Datum plcsharp_call_handler(PG_FUNCTION_ARGS);
  *
  * @return The datum that can be stored in a PostgreSQL table.
  */
-extern Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
 
 /**
  * @brief The validator function will inspect the function body for syntactical
@@ -176,30 +172,9 @@ extern Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
  *
  * @return The datum that can be stored in a PostgreSQL table.
  */
-extern Datum plcsharp_validator(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum plcsharp_validator(PG_FUNCTION_ARGS);
 
-/**
- * @brief Build the config paths related to .NET.
- *
- */
-extern bool pldotnet_BuildPaths(void);
-
-/**
- * @brief Sets the assembly_loader object.
- *
- * @return true if the assembly_loader was already defined or was found
- * correctly.
- * @return false if the assembly_loader was not found.
- */
-extern bool pldotnet_SetNetLoader(void);
-
-/**
- * @brief Sets the .NET methods for the C function pointers.
- *
- * @return true if all the .NET functions were found.
- * @return false if no .NET functions were found.
- */
-extern bool pldotnet_SetDotNetMethods(void);
+extern void pldotnet_SetDotNetMethods(void);
 
 /**
  * @brief Calls the "elog" function to report a message of PostgreSQL.

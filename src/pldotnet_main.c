@@ -34,28 +34,12 @@ PG_FUNCTION_INFO_V1(plcsharp_validator);
  * START: declaring variables
  */
 
-/*
- * Directories where C# projects for user code are built when
- * USE_DOTNETBUILD is defined. Otherwise that is where our C# compiler
- * projects are located. Default for Linux is /var/lib/PlDotNet/
- */
-char *root_path = NULL;
-char *dnldir = STR(PLDOTNET_ENGINE_DIR);
-
-GHashTable *procedures = nullptr;
-
-dotnet_loader assembly_loader = nullptr;
+HTAB *procedures = NULL;
 
 compile_user_fn compile_user_function = nullptr;
-build_datum_list_fn build_datum_list = nullptr;
-// Obsolete
-add_datum_to_list_fn add_datum_to_list = nullptr;
-free_generic_gchandle_fn free_generic_gchandle = nullptr;
 unload_assemblies_fn unload_assemblies = nullptr;
 run_user_fn run_user_function = nullptr;
 run_user_tg_fn run_user_trigger = nullptr;
-
-pldotnet_PathConfig path_config;
 
 // Give each SRF instance a distinct id
 static uint64_t global_srf_id = 0;
@@ -178,20 +162,6 @@ static bool pldotnet_GetSourceCode(
     pldotnet_UserFunctionDeclaration *user_function_decl);
 
 /**
- * @brief Find and return a specified .NET method.
- *
- * @param library_path The .NET project path.
- * @param dotnet_type The .NET type (the namespace and class).
- * @param dotnet_type_method The .NET function name.
- * @param delegate_type_name The .NET delegate function name.
- * @return void* the C function pointer that points to the specified .NET method
- */
-static void *pldotnet_GetDotNetMethod(const char *library_path,
-                                      const char *dotnet_type,
-                                      const char *dotnet_type_method,
-                                      const char *delegate_type_name);
-
-/**
  * @brief Calls the CompileUserFunction function from the .NET environment.
  * Thus, this function will generate and dynamically compile the user code,
  * which is defined through the "declaration" argument.
@@ -202,16 +172,6 @@ static void *pldotnet_GetDotNetMethod(const char *library_path,
  */
 static bool pldotnet_CompileUserFunction(
     pldotnet_UserFunctionDeclaration *declaration);
-
-/**
- * @brief Saves or replaces the user function in the hash table.
- *
- * @param function the object that contains the user function information
- * @param insert whether the function should be inserted. On the other hand,
- * it will be replaced.
- */
-static void pldotnet_SaveFunction(pldotnet_UserFunctionDeclaration *function,
-                                  bool insert);
 
 /**
  * @brief Returns the function body as a char*.
@@ -233,17 +193,7 @@ static const char *pldotnet_GetFunctionBody(HeapTuple proc,
  */
 static char *pldotnet_GetSqlParamsName(char **names, int input_names);
 
-/**
- * @brief Creates a list of IntPtr using C# methods and then adds the user
- * arguments in this list and returns the created list.
- *
- * @param fcinfo the FunctionCallInfo object.
- * @param procst the Form_pg_proc object.
- * @return void* the List<IntPtr> that contains the Datums.
- */
-static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo,
-                                        Form_pg_proc procst,
-                                        int input_arguments, char *modes);
+static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_args);
 
 /**
  * @brief Return the Datum of an specific argument.
@@ -259,8 +209,7 @@ static Datum pldotnet_GetArgDatum(FunctionCallInfo fcinfo, size_t index);
  *
  * @return bool* the pointer to the nullmap of user arguments.
  */
-static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo,
-                                            Form_pg_proc procst);
+static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo, int nargums);
 
 /**
  * @brief Check that the datum argument is null.
@@ -286,39 +235,6 @@ static HeapTuple pldotnet_GetPostgresHeapTuple(Oid oid);
  * @param proc the HeapTuple object
  */
 static void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc);
-
-/**
- * @brief Allocates \<len> bytes in the TopMemoryContext
- *
- * @param len the number of bytes to be allocated
- */
-static void *pldotnet_TopAlloc(size_t len);
-
-/**
- * @brief Allocates <len> bytes in the TopMemoryContext returns a copy of the
- * data in it
- *
- * @param data original data to be copied
- * @param len the number of bytes to be allocated
- */
-static void *pldotnet_TopAllocCopy(void *data, size_t len);
-
-/**
- * @brief Allocate to the memory a pldotnet_UserFunctionDeclaration
- * struct and return it.
- *
- * @return pldotnet_UserFunctionDeclaration*
- */
-static pldotnet_UserFunctionDeclaration *pldotnet_CreateFunctionDecl(void);
-
-/**
- * @brief Finds the pldotnet function declared by the user through its ID.
- *
- * @param function_id the function ID.
- * @return pldotnet_UserFunctionDeclaration*
- */
-static pldotnet_UserFunctionDeclaration *pldotnet_FindFunctionDecl(
-    int function_id);
 
 /**
  * @brief Resize_result allocates new arrays for values and nulls,
@@ -352,8 +268,8 @@ int pldotnet_GetResultLength(pldotnet_Result *output) { return output->length; }
 
 int pldotnet_GetResult(pldotnet_Result *output, int offset, Datum *value,
                        bool *is_null, Oid *oid) {
-    if (offset >= output->length) {
-        elog(ERROR, "offset(%d) >= output->length(%lu) in pldotnet_GetResult",
+    if (offset < 0 || (size_t) offset >= output->length) {
+        elog(ERROR, "offset(%d) >= output->length(%zu) in pldotnet_GetResult",
              offset, output->length);
         return -1;
     }
@@ -367,8 +283,8 @@ int pldotnet_GetResult(pldotnet_Result *output, int offset, Datum *value,
 /* Returns 0 on success */
 int pldotnet_SetResult(pldotnet_Result *output, int offset, Datum value,
                        bool is_null, Oid oid) {
-    if (offset >= output->length) {
-        elog(WARNING, "offset(%d) >= output->length(%lu) in pldotnet_SetResult",
+    if (offset < -1 || (offset >= 0 && (size_t) offset >= output->length)) {
+        elog(WARNING, "offset(%d) >= output->length(%zu) in pldotnet_SetResult",
              offset, output->length);
         return -1;  // unreached
     }
@@ -395,6 +311,8 @@ void pldotnet_ResizeResult(struct pldotnet_Result *r, size_t length) {
     if (r->values) pfree(r->values);
     if (r->nulls) pfree(r->nulls);
 
+    if (r->oids) pfree(r->oids);
+    if (r->updated) pfree(r->updated);
     r->length = length;
     r->is_null = false;
     r->values = palloc((sizeof(Datum) * length));
@@ -440,126 +358,53 @@ Datum plcsharp_validator(PG_FUNCTION_ARGS) {
     return pldotnet_validator(fcinfo);
 }
 
-bool pldotnet_BuildPaths(void) {
-    const char json_path_suffix[] =
-        "/bin/Release/net6.0/PlDotNET."
-        "runtimeconfig.json";
-    const char dll_path_suffix[] = "/bin/Release/net6.0/PlDotNET.dll";
+void pldotnet_SetDotNetMethods(void) {
+    char config[MAXPGPATH];
+    char library[MAXPGPATH];
+    dotnet_loader loader;
 
-    SNPRINTF(path_config.prefix, MAXPGPATH, "%s", root_path);
-    SNPRINTF(path_config.config_path, MAXPGPATH, "%s%s", root_path,
-             json_path_suffix);
-    SNPRINTF(path_config.library_path, MAXPGPATH, "%s%s", root_path,
-             dll_path_suffix);
-    return true;
-}
+    SNPRINTF(config, sizeof(config), "%s/pldotnet-managed/PlDotNET.runtimeconfig.json", pkglib_path);
+    SNPRINTF(library, sizeof(library), "%s/pldotnet-managed/PlDotNET.dll", pkglib_path);
+    loader = pldotnet_LoadRuntime(config);
 
-bool pldotnet_SetNetLoader(void) {
-    if (assembly_loader != nullptr) return true;
-
-    assembly_loader =
-        GetNetLoadAssemblySetup(path_config.config_path, path_config.prefix);
-
-    return nullptr != assembly_loader;
-}
-
-bool pldotnet_SetDotNetMethods(void) {
-    const char *library_path = path_config.library_path;
-
-    compile_user_function = (compile_user_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "CompileUserFunction",
-        "PlDotNET.Engine+DelCompileUserFunction, PlDotNET");
-
-    run_user_function = (run_user_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "RunUserFunction",
-        "PlDotNET.Engine+DelRunUserFunction, PlDotNET");
-
-    run_user_trigger = (run_user_tg_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "RunUserTFunction",
-        "PlDotNET.Engine+DelRunUserTFunction, PlDotNET");
-
-    build_datum_list = (build_datum_list_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "BuildDatumList",
-        "PlDotNET.Engine+DelBuildDatumList, PlDotNET");
-
-    add_datum_to_list = (add_datum_to_list_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "AddDatumToList",
-        "PlDotNET.Engine+DelAddDatumToList, PlDotNET");
-
-    free_generic_gchandle = (free_generic_gchandle_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "FreeGenericGCHandle",
-        "PlDotNET.Engine+DelFreeGenericGCHandle, PlDotNET");
-
-    unload_assemblies = (unload_assemblies_fn)pldotnet_GetDotNetMethod(
-        library_path, "PlDotNET.Engine, PlDotNET", "UnloadAssemblies",
-        "PlDotNET.Engine+DelUnloadAssemblies, PlDotNET");
-
-    return nullptr != compile_user_function && nullptr != run_user_function &&
-           nullptr != run_user_trigger && nullptr != build_datum_list &&
-           nullptr != add_datum_to_list && nullptr != free_generic_gchandle &&
-           nullptr != unload_assemblies;
+#define BIND(name) pldotnet_BindMethod(loader, library, "PlDotNET.Engine, PlDotNET", \
+                                       #name, "PlDotNET.Engine+Del" #name ", PlDotNET")
+    compile_user_function = (compile_user_fn)BIND(CompileUserFunction);
+    run_user_function = (run_user_fn)BIND(RunUserFunction);
+    run_user_trigger = (run_user_tg_fn)BIND(RunUserTFunction);
+    unload_assemblies = (unload_assemblies_fn)BIND(UnloadAssemblies);
+#undef BIND
 }
 
 void pldotnet_Elog(int level, char *message) { elog(level, "%s", message); }
 
 static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline) {
-    MemoryContextWrapper memory_context;
-    Datum retval = 0;
-
+    MemoryContext caller = CurrentMemoryContext;
+    Datum retval;
     bool nonatomic = fcinfo->context && IsA(fcinfo->context, CallContext) &&
                      !castNode(CallContext, fcinfo->context)->atomic;
 
-    /// Transactions don't work when using SPI_connect()
-    /// So we replicated plpython implementation
     if (SPI_connect_ext(nonatomic ? SPI_OPT_NONATOMIC : 0) != SPI_OK_CONNECT)
         elog(ERROR, "SPI_connect failed");
 
-    PG_TRY();
-    {
-        /* START NEW MEM CONTEXT */
-        pldotnet_StartNewMemoryContext(&memory_context);
-
-        retval =
-            pldotnet_CompileAndRunUserFunction(fcinfo, is_inline);
-
-        /* REVERT PREV MEM CONTEXT */
-        pldotnet_ResetMemoryContext(&memory_context);
-    }
-    PG_CATCH();
-    { PG_RE_THROW(); }
-
-    PG_END_TRY();
-
+    /* Result datums and rewritten trigger tuples must survive SPI_finish. */
+    MemoryContextSwitchTo(caller);
+    retval = pldotnet_CompileAndRunUserFunction(fcinfo, is_inline);
     if (SPI_finish() != SPI_OK_FINISH) elog(ERROR, "SPI_finish failed");
-
     return retval;
 }
 
 static Datum pldotnet_validator(FunctionCallInfo fcinfo) {
-    MemoryContextWrapper memory_context;
-    HeapTuple proc;
     Oid funcoid = PG_GETARG_OID(0);
+    HeapTuple proc;
 
-    if (!check_function_bodies) return (Datum)0;
+    if (!CheckFunctionValidatorAccess(fcinfo->flinfo->fn_oid, funcoid) ||
+        !check_function_bodies)
+        PG_RETURN_VOID();
 
-    PG_TRY();
-    {
-        /* START NEW MEM CONTEXT */
-        pldotnet_StartNewMemoryContext(&memory_context);
-
-        proc = pldotnet_GetPostgresHeapTuple(funcoid);
-
-        pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true);
-
-        pldotnet_ReleasePostgresHeapTuple(proc);
-
-        /* REVERT PREV MEM CONTEXT */
-        pldotnet_ResetMemoryContext(&memory_context);
-    }
-    PG_CATCH();
-    { PG_RE_THROW(); }
-    PG_END_TRY();
-
+    proc = pldotnet_GetPostgresHeapTuple(funcoid);
+    pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true);
+    pldotnet_ReleasePostgresHeapTuple(proc);
     PG_RETURN_VOID();
 }
 
@@ -572,7 +417,7 @@ static void srf_MemoryContextCallback(void *cbdp) {
                             NULL, 0, NULL, NULL);
     if (res != RETURN_SRF_DONE) {
         elog(WARNING,
-             "BAD: Got result (%d) from freeing call %u on function %lu", res,
+             "BAD: Got result (%d) from freeing function %u on call " UINT64_FORMAT "", res,
              cbd->functionId, cbd->call_id);
     }
 }
@@ -585,11 +430,14 @@ static Datum result_to_record(TupleDesc desc, pldotnet_Result *result,
     Datum output_datum;
     Form_pg_attribute attr;
 
+    if (desc->natts != result->length)
+        elog(ERROR, "pldotnet: wrong number of record fields");
+
     // confirm that we produced the correct kind of objects
     for (int i = 0; i < result->length; i++) {
         if (desc) {
             attr = TupleDescAttr(desc, i);
-            if (result->oids[i] != attr->atttypid) {
+            if (!result->nulls[i] && result->oids[i] != attr->atttypid) {
                 elog(ERROR,
                      "Type mismatch on RECORD:  "
                      "psql OID(%d) != pldotnet OID(%d) (Slot %d)",
@@ -603,10 +451,10 @@ static Datum result_to_record(TupleDesc desc, pldotnet_Result *result,
     tuple = heap_form_tuple(desc, result->values, result->nulls);
     if (do_copy) {
         output_datum = heap_copy_tuple_as_datum(tuple, desc);
+        heap_freetuple(tuple);
     } else {
         output_datum = PointerGetDatum(tuple);
     }
-    heap_freetuple(tuple);
     return output_datum;
 }
 
@@ -623,6 +471,7 @@ static void result_FromTuple(pldotnet_Result *result, HeapTuple tuple,
 
         attr = TupleDescAttr(desc, i);
 
+        result->nulls[i] = true;
         if (attr->attisdropped) continue;
         if (attr->attgenerated && (!include_generated))
             continue; /* don't include unless requested */
@@ -753,7 +602,7 @@ static Datum pldotnet_execute_trigger(
             rv = 0;  // NULL
         }
     } else if (retval == RETURN_ERROR) {
-        elog(WARNING, "Error encountered in trigger function; returning NULL");
+        elog(ERROR, "pldotnet: trigger function failed");
         return 0;
     } else {
         elog(ERROR, "Got unrecognized return value from trigger: %d", retval);
@@ -784,7 +633,6 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     // set up initial data
     proc = pldotnet_GetPostgresHeapTuple(fcinfo->flinfo->fn_oid);
     procst = (Form_pg_proc)GETSTRUCT(proc);
-    pldotnet_ReleasePostgresHeapTuple(proc);
     resultTypeId = procst->prorettype;
 
     retset = procst->proretset;
@@ -793,6 +641,8 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
 
     function_decl = pldotnet_GetFunctionDecl(fcinfo->flinfo->fn_oid, fcinfo,
                                              proc, is_inline, false);
+
+    pldotnet_ReleasePostgresHeapTuple(proc);
 
     // Juggle normal versus OUT/INOUT versus RECORD argument counts.
     // Reminder: (num_output_values==0) means it's a normal return;
@@ -805,32 +655,6 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         num_output_values = 1;
     }
 
-    // Process settings
-
-#if 0
-    // Access the proconfig field
-    *proconfigArray = procst->proconfig;
-    if (proconfigArray != NULL) {
-        // Get the array elements
-        int numConfig = ARR_DIMS(proconfigArray)[0];
-        Datum *configItems;
-        bool *configNullFlags;
-
-        deconstruct_array(proconfigArray, TEXTOID, -1, false, 'i', &configItems,
-                          &configNullFlags, &numConfig);
-
-        for (int i = 0; i < numConfig; i++) {
-            if (!configNullFlags[i]) {
-                char *configSetting = TextDatumGetCString(configItems[i]);
-                elog(INFO, "SETTING: received setting `%s`; ignoring",
-                     configSetting);
-            }
-        }
-    }
-#endif
-
-    /****************************************/
-
     desc = NULL;
     if (rettuple) {
         result_type = get_call_result_type(fcinfo, &resultTypeId, &desc);
@@ -840,7 +664,6 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                 /* success */
                 break;
             case TYPEFUNC_COMPOSITE_DOMAIN:
-                Assert(prodesc->fn_retisdomain);
                 break;
             case TYPEFUNC_RECORD:
                 /* failed to determine actual type of RECORD */
@@ -883,11 +706,9 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     RESIZE_RESULT(output, num_output_values);
 
     // Build prerequisites for calling function: arglist, nullmap, output
-    arglist = pldotnet_BuildArgumentList(fcinfo, procst,
-                                         function_decl->num_input_args,
-                                         function_decl->func_param_modes);
+    arglist = pldotnet_BuildArgumentList(fcinfo, function_decl->num_input_args);
     nullmap = function_decl->support_null_input
-                  ? pldotnet_BuildNullArgumentList(fcinfo, procst)
+                  ? pldotnet_BuildNullArgumentList(fcinfo, function_decl->num_input_args)
                   : nullptr;
 
     // Handle Set Returning Function
@@ -906,26 +727,23 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                                           // find the enumerator in the cache
 
             // create and register the callback for garbage collection
-            cbd = (cb_data *)funcctx->multi_call_memory_ctx->methods->alloc(
-                funcctx->multi_call_memory_ctx, sizeof(cb_data));
-
+            cbd = MemoryContextAllocZero(funcctx->multi_call_memory_ctx, sizeof(*cbd));
             cbd->cb_record.arg = cbd;
             cbd->cb_record.func = srf_MemoryContextCallback;
-            cbd->cb_record.next = funcctx->multi_call_memory_ctx->reset_cbs;
             cbd->functionId = function_decl->func_oid;
             cbd->call_id = (uint64_t)funcctx->user_fctx;
-
-            funcctx->multi_call_memory_ctx->reset_cbs = &(cbd->cb_record);
+            MemoryContextRegisterResetCallback(funcctx->multi_call_memory_ctx, &cbd->cb_record);
 
             // call the user function with CALL_SRF_FIRST, which performs setup
             retval = run_user_function(
                 function_decl->func_oid, (uint64_t)funcctx->user_fctx,
                 CALL_SRF_FIRST, arglist, function_decl->num_input_args,
-                &nullmap[0], (void *)output);
+                nullmap, (void *)output);
             if (nullmap) pfree(nullmap);  // no longer needed
             if (arglist) pfree(arglist);  // no longer needed
 
-            if (retval == RETURN_SRF_DONE) {  // that was fast
+            if (retval == RETURN_ERROR) elog(ERROR, "pldotnet: SRF initialization failed");
+            if (retval == RETURN_SRF_DONE) {
                 elog(WARNING, "SRF finished before it started");
                 SRF_RETURN_DONE(funcctx);
             }
@@ -966,14 +784,14 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         }
 
         // error handler
-        elog(WARNING, "Unrecognized return value from user function: %d",
+        elog(ERROR, "Unrecognized return value from user function: %d",
              retval);
         SRF_RETURN_DONE(funcctx);
     }
 
     // Not a `retset`, so do a normal call/return
     retval = run_user_function(function_decl->func_oid, 0, CALL_NORMAL, arglist,
-                               function_decl->num_input_args, &nullmap[0],
+                               function_decl->num_input_args, nullmap,
                                (void *)output);
 
     if (nullmap) pfree(nullmap);  // no longer needed
@@ -1014,16 +832,33 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
 static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
     bool validation) {
-    pldotnet_UserFunctionDeclaration *decl = pldotnet_FindFunctionDecl(oid);
-    bool found = nullptr != decl;
+    pldotnet_UserFunctionDeclaration *decl = palloc0(sizeof(*decl));
+    Form_pg_proc procst = (Form_pg_proc) GETSTRUCT(proc);
+    TransactionId xmin = HeapTupleHeaderGetRawXmin(proc->t_data);
+    pldotnet_CacheEntry *entry = hash_search(procedures, &oid, HASH_FIND, NULL);
 
-    if (found && !validation) return decl;
-    decl = pldotnet_CreateFunctionDecl();
-    if (!pldotnet_BuildFunctionDecl(oid, fcinfo, proc, is_inline, validation,
-                                    decl)) {
-        return nullptr;
+    /* A CREATE OR REPLACE in another session (or a rollback here) can
+     * change pg_proc without changing the OID. */
+    if (!is_inline && !validation && entry && entry->xmin == xmin &&
+        ItemPointerEquals(&entry->tid, &proc->t_self)) {
+        decl->func_oid = oid;
+        decl->func_name = pstrdup(NameStr(procst->proname));
+        decl->num_input_args = procst->pronargs;
+        decl->num_output_values = entry->num_output_values;
+        decl->support_null_input = !procst->proisstrict;
+        return decl;
     }
-    if (!is_inline) pldotnet_SaveFunction(decl, !found);
+
+    if (entry) hash_search(procedures, &oid, HASH_REMOVE, NULL);
+    if (!pldotnet_BuildFunctionDecl(oid, fcinfo, proc, is_inline, validation, decl))
+        elog(ERROR, "pldotnet: failed to compile function %u", oid);
+
+    if (!is_inline) {
+        entry = hash_search(procedures, &oid, HASH_ENTER, NULL);
+        entry->xmin = xmin;
+        entry->tid = proc->t_self;
+        entry->num_output_values = decl->num_output_values;
+    }
     return decl;
 }
 
@@ -1060,38 +895,22 @@ static bool pldotnet_GetSourceCode(
     pldotnet_UserFunctionDeclaration *user_function_decl) {
     // Populates the pldotnet_UserFunctionDeclaration
     int i, args_total, args_in = 0, args_out = 0;
-    Oid *types, *orig_types;
+    Oid *types;
     char **names;
-    char *modes, *orig_modes;
+    char *modes;
     char *input_names;
 
-    args_total = get_func_arg_info(proc, &orig_types, &names, &orig_modes);
-    types =
-        pldotnet_TopAllocCopy(orig_types, sizeof(orig_types[0]) * args_total);
+    args_total = get_func_arg_info(proc, &types, &names, &modes);
+    input_names = args_total ? pldotnet_GetSqlParamsName(names, args_total) : NULL;
 
-    if (!args_total) {
-        modes = (char *)nullptr;
-        input_names = (char *)nullptr;
-    } else {
-        // `modes` is already set
-        input_names = pldotnet_GetSqlParamsName(names, args_total);
-    }
-
-    if (orig_modes == nullptr) {
-        // It's annoying to deal with an empty `modes` array, so we make
-        // one filled with `IN`
-        size_t modes_size;
-
-        modes_size = args_total * sizeof(modes[0]);
-        modes = (char *)pldotnet_TopAlloc(modes_size);
+    if (!modes) {
+        modes = palloc(args_total * sizeof(*modes));
         for (i = 0; i < args_total; i++) {
             modes[i] = PROARGMODE_IN;
         }
         args_in = args_total;
         args_out = 0;
     } else {
-        modes = pldotnet_TopAllocCopy(orig_modes,
-                                      sizeof(orig_modes[0]) * args_total);
         for (i = 0; i < args_total; i++) {
             // First, we check for illegal modes
             if ((modes[i] != PROARGMODE_IN) && (modes[i] != PROARGMODE_INOUT) &&
@@ -1125,7 +944,7 @@ static bool pldotnet_GetSourceCode(
             ((InlineCodeBlock *)DatumGetPointer(PG_GETARG_DATUM(0)))
                 ->source_text;
     } else {
-        user_function_decl->func_name = NameStr(procst->proname);
+        user_function_decl->func_name = pstrdup(NameStr(procst->proname));
         user_function_decl->func_ret_type = procst->prorettype;
         user_function_decl->func_param_names = input_names;
         user_function_decl->func_param_types = types;
@@ -1144,29 +963,6 @@ static bool pldotnet_GetSourceCode(
     return true;
 }
 
-static void *pldotnet_GetDotNetMethod(const char *library_path,
-                                      const char *dotnet_type,
-                                      const char *dotnet_type_method,
-                                      const char *delegate_type_name) {
-    int rc;
-    void *dotnet_method = nullptr;
-
-    rc = assembly_loader(library_path, dotnet_type, dotnet_type_method,
-                         delegate_type_name, nullptr, (void **)&dotnet_method);
-
-    if (nullptr == dotnet_method)
-        elog(ERROR, "[pldotnet]: Could not get_function_pointer(%s)",
-             delegate_type_name);
-
-    if (0 != rc)
-        elog(ERROR,
-             "[pldotnet]: Could not "
-             "load_assembly_and_get_function_pointer(%s)",
-             delegate_type_name);
-
-    return dotnet_method;
-}
-
 static HeapTuple pldotnet_GetPostgresHeapTuple(Oid oid) {
     HeapTuple proc = SearchSysCache1(PROCOID, ObjectIdGetDatum(oid));
     if (!HeapTupleIsValid(proc))
@@ -1176,42 +972,6 @@ static HeapTuple pldotnet_GetPostgresHeapTuple(Oid oid) {
 
 static inline void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc) {
     ReleaseSysCache(proc);
-}
-
-static void *pldotnet_TopAlloc(size_t len) {
-    void *retval;
-    MemoryContext mem = CurrentMemoryContext;
-
-    /* change to top mem context */
-    MemoryContextSwitchTo(TopMemoryContext);
-
-    retval = palloc(len);
-    if (retval == NULL) elog(ERROR, "Could not allocate %lu bytes.", len);
-    memset(retval, 0, len);
-
-    /* revert to previous mem context */
-    MemoryContextSwitchTo(mem);
-
-    return retval;
-}
-
-static void *pldotnet_TopAllocCopy(void *data, size_t len) {
-    void *retval = pldotnet_TopAlloc(len);
-    memcpy(retval, data, len);
-    return retval;
-}
-
-static pldotnet_UserFunctionDeclaration *pldotnet_CreateFunctionDecl(void) {
-    return pldotnet_TopAlloc(sizeof(pldotnet_UserFunctionDeclaration));
-}
-
-pldotnet_UserFunctionDeclaration *pldotnet_FindFunctionDecl(int function_id) {
-    gpointer value =
-        g_hash_table_lookup(procedures, GUINT_TO_POINTER(function_id));
-
-    if (nullptr != value) return (pldotnet_UserFunctionDeclaration *)value;
-
-    return nullptr;
 }
 
 void pldotnet_StartNewMemoryContext(MemoryContextWrapper *config) {
@@ -1250,16 +1010,6 @@ static bool pldotnet_CompileUserFunction(
     return 0 == should_be_zero;
 }
 
-static void pldotnet_SaveFunction(pldotnet_UserFunctionDeclaration *function,
-                                  bool insert) {
-    if (insert)
-        g_hash_table_insert(procedures, GUINT_TO_POINTER(function->func_oid),
-                            (gpointer)function);
-    else
-        g_hash_table_replace(procedures, GUINT_TO_POINTER(function->func_oid),
-                             (gpointer)function);
-}
-
 static const char *pldotnet_GetFunctionBody(HeapTuple proc,
                                             Form_pg_proc procst) {
     bool isnull = false;
@@ -1275,15 +1025,14 @@ static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
     size_t buffer_size = 0;
     int written = 0;
 
-    if (!names) return "";
-    if (*names == 0) return "";
+    if (!names) elog(ERROR, "pldotnet requires named arguments");
 
     for (int i = 0; i < input_names; i++) {
         buffer_size += strlen(names[i]);
     }
 
     buffer_size += ((strlen(space) * input_names) + 1);
-    sql_params = (char *)pldotnet_TopAlloc(buffer_size);
+    sql_params = (char *)palloc(buffer_size);
     sql_params[0] = '\0';  // Ensure sql_params is empty to start
 
     for (int i = 0; i < input_names; i++) {
@@ -1301,14 +1050,11 @@ static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
         }
         written += new_written;
     }
-    sql_params[buffer_size] = 0;  // NUL-terminate the string as a courtesy
 
     return sql_params;
 }
 
-static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo,
-                                        Form_pg_proc procst, int num_input_args,
-                                        char *modes) {
+static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_args) {
     // Returns an array of Datum, with the values of the input arguments
     // We could just pass `fcinfo->args` to pldotnet, but then it'd have
     // to handle the `PG_VERSION_NUM >= 120000` change
@@ -1332,10 +1078,7 @@ static inline Datum pldotnet_GetArgDatum(FunctionCallInfo fcinfo,
     return retval;
 }
 
-static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo,
-                                            Form_pg_proc procst) {
-    // procst->pronargs actually seems right here, per plpythong
-    int nargums = procst->pronargs;
+static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo, int nargums) {
     bool *isnull = (bool *)palloc(sizeof(bool) * nargums);
 
     for (int i = 0; i < nargums; ++i) {
@@ -1353,7 +1096,7 @@ static inline bool pldotnet_CheckNullArgument(FunctionCallInfo fcinfo,
 #endif
 }
 
-char *pldotnet_GetPostgreSqlVersion() { return PACKAGE_VERSION; }
+char *pldotnet_GetPostgreSqlVersion(void) { return PACKAGE_VERSION; }
 
 /*
  * END: implementing functions

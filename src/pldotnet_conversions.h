@@ -387,7 +387,7 @@ extern PGDLLEXPORT void pldotnet_GetDatumMoneyAttributes(void *datum,
  * @param dat an unsigned char pointer pointing to the beginning of an array.
  */
 extern PGDLLEXPORT void pldotnet_GetDatumVarBitAttributes(void *datum, int *len,
-                                                          bits8 **dat);
+                                                          uint8 **dat);
 
 /**
  * @brief Extracts the unsigned char values that make up a PostgreSQL UUID and
@@ -798,7 +798,7 @@ extern PGDLLEXPORT Datum pldotnet_CreateDatumMoney(long value);
  * @param dat the array with byte values.
  * @return Datum the datum object.
  */
-extern PGDLLEXPORT Datum pldotnet_CreateDatumVarBit(int len, bits8 *dat);
+extern PGDLLEXPORT Datum pldotnet_CreateDatumVarBit(int len, uint8 *dat);
 
 /**
  * @brief Creates a PostgreSQL UUID. It is used to convert from a .NET type to a
