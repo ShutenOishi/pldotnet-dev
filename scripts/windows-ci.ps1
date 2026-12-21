@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [string] $WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "pldotnet-$([guid]::NewGuid())"),
-    [int] $Port = 55432
+    [int] $Port = 55432,
+    [ValidateSet('All', 'Build', 'Test')]
+    [string] $Phase = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +13,11 @@ $repo = Split-Path $PSScriptRoot -Parent
 $logs = Join-Path $repo 'logs'
 New-Item -ItemType Directory -Path $logs -Force | Out-Null
 # Never reuse a database or overwrite a pre-existing PG installation.
-$WorkDir = (New-Item -ItemType Directory -Path $WorkDir).FullName
+if ($Phase -eq 'Test') {
+    $WorkDir = (Resolve-Path $WorkDir).Path
+} else {
+    $WorkDir = (New-Item -ItemType Directory -Path $WorkDir).FullName
+}
 $pg = Join-Path $WorkDir 'pgsql'
 $bin = Join-Path $pg 'bin'
 $build = Join-Path $WorkDir 'build'
@@ -32,14 +38,14 @@ function Invoke-Logged([string] $Log, [string] $Program, [string[]] $ArgumentLis
     }
 }
 
-Push-Location $repo
-try {
+function Build-Extension {
     $archive = 'postgresql-19.0-1-windows-x64-binaries.zip'
     $zip = Join-Path $WorkDir $archive
     $url = "https://get.enterprisedb.com/postgresql/$archive"
     # Published by EDB at the same URL with .sha256 appended.
     $digest = 'bc397f1e58f018e364262074c2e9d960f6169e7436892dbe6e73313d1bb201ff'
-    Invoke-Logged 'download' 'curl.exe' @('-fsSL', '--retry', '3', '-o', $zip, $url)
+    Invoke-Logged 'download' 'curl.exe' @('-fsSL', '--retry', '2', '--connect-timeout', '15',
+        '--max-time', '120', '-o', $zip, $url)
     if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $digest) {
         throw 'PostgreSQL archive checksum mismatch'
     }
@@ -51,11 +57,28 @@ try {
     Invoke-Logged 'build' 'cmake.exe' @('--build', $build, '--config', 'Release', '--parallel')
     Invoke-Logged 'build' 'cmake.exe' @('--install', $build, '--config', 'Release', '--prefix', $pg)
     Invoke-Logged 'versions' 'dotnet.exe' @('list', 'dotnet_src/PlDotNET.csproj', 'package', '--include-transitive', '--no-restore')
+}
 
+function Test-Extension {
+    if (Test-Path $data) { throw "Refusing to use an existing data directory $data" }
     Invoke-Logged 'initdb' "$bin\initdb.exe" @('-D', $data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-locale')
     try {
-        Invoke-Logged 'server' "$bin\pg_ctl.exe" @('-D', $data, '-l', $serverLog, '-o',
-            "-p $Port -c listen_addresses=127.0.0.1", '-w', 'start')
+        # No pipeline here. A long-lived child on Windows can inherit the
+        # pipe handles and keep PowerShell waiting after pg_ctl has exited.
+        $start = [Diagnostics.ProcessStartInfo]::new("$bin\pg_ctl.exe")
+        $start.UseShellExecute = $false
+        foreach ($item in @('-D', $data, '-l', $serverLog, '-o',
+            "-p $Port -c listen_addresses=127.0.0.1", '-w', 'start')) {
+            $start.ArgumentList.Add($item)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            if (!$process.WaitForExit(90000)) { throw 'pg_ctl start timed out' }
+            if ($process.ExitCode -ne 0) { throw "pg_ctl start failed with code $($process.ExitCode)" }
+        }
+        finally {
+            $process.Dispose()
+        }
         Invoke-Logged 'smoke' "$bin\psql.exe" @('-X', '-w', '-h', '127.0.0.1', '-p', "$Port",
             '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', 'tests/smoke.sql')
     }
@@ -64,6 +87,12 @@ try {
             Invoke-Logged 'server' "$bin\pg_ctl.exe" @('-D', $data, '-m', 'fast', '-w', 'stop')
         }
     }
+}
+
+Push-Location $repo
+try {
+    if ($Phase -ne 'Test') { Build-Extension }
+    if ($Phase -ne 'Build') { Test-Extension }
 }
 catch {
     $_.Exception.Message | Out-File (Join-Path $logs 'failure.log')

@@ -23,9 +23,14 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.101'
-      - name: Download EDB, build, install and test plcsharp
+      - name: Download EDB, build and install
         shell: pwsh
-        run: ./scripts/windows-ci.ps1
+        timeout-minutes: 10
+        run: ./scripts/windows-ci.ps1 -Phase Build -WorkDir "$env:RUNNER_TEMP\pldotnet"
+      - name: Initialize PostgreSQL and test plcsharp
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./scripts/windows-ci.ps1 -Phase Test -WorkDir "$env:RUNNER_TEMP\pldotnet"
       - name: Preserve build, cluster and test logs
         if: always()
         uses: actions/upload-artifact@v7
