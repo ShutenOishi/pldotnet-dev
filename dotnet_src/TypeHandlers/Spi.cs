@@ -5,11 +5,29 @@ using System.Runtime.InteropServices;
 using Npgsql;
 using PlDotNET.Common;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("PlDotNET")]
+
 namespace PlDotNET.Handler;
 
 /// <summary>Execute a disconnected Npgsql command on PostgreSQL's current backend.</summary>
 public static class Spi
 {
+    [ThreadStatic]
+    private static int depth;
+
+    // ThreadStatic deliberately does not flow into Task.Run or async continuations.
+    internal readonly ref struct Session : IDisposable
+    {
+        public Session() => depth++;
+        public void Dispose() => depth--;
+    }
+
+    internal static void CheckSession()
+    {
+        if (depth == 0)
+            throw new InvalidOperationException("SPI requires the active PL/C# backend thread.");
+    }
+
     public static SpiDataReader ExecuteReader(NpgsqlCommand command)
     {
         if (command.Connection != null || command.CommandType != CommandType.Text)
@@ -20,7 +38,7 @@ public static class Spi
         return new SpiDataReader(Execute(command.CommandText, command.Parameters));
     }
 
-    public static object ExecuteScalar(NpgsqlCommand command)
+    public static object? ExecuteScalar(NpgsqlCommand command)
     {
         using var reader = ExecuteReader(command);
         return reader.Read() ? reader.GetValue(0) : null;
@@ -28,6 +46,7 @@ public static class Spi
 
     internal static IEnumerable<Result> Execute(string sql, NpgsqlParameterCollection parameters)
     {
+        CheckSession();
         var types = new OID[parameters.Count];
         var values = new IntPtr[parameters.Count];
         var nulls = new byte[parameters.Count];
@@ -40,12 +59,12 @@ public static class Spi
             }
 
             types[i] = DatumConversion.ParameterOid(parameter);
-            object value = parameter.Value;
+            object? value = parameter.Value;
             bool isNull = value is null or DBNull;
             nulls[i] = (byte)(isNull ? 'n' : ' ');
             if (!isNull)
             {
-                values[i] = DatumConversion.OutputNullableValue(types[i], value);
+                values[i] = DatumConversion.OutputNullableValue(types[i], value!);
             }
         }
 
@@ -75,6 +94,7 @@ public static class Spi
 
     internal static void EndTransaction(bool commit)
     {
+        CheckSession();
         pldotnet_SPIEndTransaction(commit, out IntPtr error);
         ThrowIfError(error);
     }
@@ -103,7 +123,7 @@ public static class Spi
             }
         }
 
-        return new Result(Array.ConvertAll(names, Marshal.PtrToStringUTF8), types, rows, 0);
+        return new Result(Array.ConvertAll(names, n => Marshal.PtrToStringUTF8(n)!), types, rows, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -116,7 +136,7 @@ public static class Spi
         try
         {
             IntPtr message = pldotnet_SPIError(error, out IntPtr state);
-            throw new PostgresException(Marshal.PtrToStringUTF8(message), "ERROR", "ERROR", Marshal.PtrToStringUTF8(state));
+            throw new PostgresException(Marshal.PtrToStringUTF8(message)!, "ERROR", "ERROR", Marshal.PtrToStringUTF8(state)!);
         }
         finally
         {

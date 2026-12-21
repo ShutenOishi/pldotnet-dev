@@ -1,5 +1,8 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Data;
 using System.Linq;
 using Npgsql;
@@ -20,32 +23,54 @@ public sealed class SpiDataSource : IDisposable
     }
 }
 
-public sealed class SpiConnection : IDisposable
+/// <summary>A logical connection to the current backend, with no transport.</summary>
+public sealed class SpiConnection : DbConnection
 {
-    public ConnectionState State { get; private set; }
+    private ConnectionState state;
 
-    public void Open() => this.State = ConnectionState.Open;
-
-    public void Close() => this.State = ConnectionState.Closed;
-
-    public void Dispose() => this.Close();
-
-    public SpiCommand CreateCommand() => new (string.Empty, this);
-
-    public SpiBatch CreateBatch() => new (this);
-
-    public SpiTransaction BeginTransaction()
+    [AllowNull]
+    public override string ConnectionString
     {
-        this.CheckOpen();
+        get => string.Empty;
+        set
+        {
+            if (!string.IsNullOrEmpty(value))
+                throw new NotSupportedException("SPI uses the calling backend.");
+        }
+    }
+
+    public override string Database => "current_database";
+    public override string DataSource => "PostgreSQL SPI";
+    public override string ServerVersion => "19.0";
+    public override ConnectionState State => state;
+
+    public override void Open()
+    {
+        Spi.CheckSession();
+        state = ConnectionState.Open;
+    }
+
+    public override void Close() => state = ConnectionState.Closed;
+    public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
+    protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
+        throw new NotSupportedException("The calling SQL statement owns the transaction.");
+
+    protected override DbCommand CreateDbCommand() => CreateCommand();
+    public new SpiCommand CreateCommand() => new (string.Empty, this);
+
+    // Legacy non-atomic CALL helpers. EF uses the DbConnection contract.
+    public new SpiBatch CreateBatch() => new (this);
+    public new SpiTransaction BeginTransaction()
+    {
+        CheckOpen();
         return new SpiTransaction();
     }
 
     internal void CheckOpen()
     {
-        if (this.State != ConnectionState.Open)
-        {
+        Spi.CheckSession();
+        if (State != ConnectionState.Open)
             throw new InvalidOperationException("The SPI connection is closed.");
-        }
     }
 }
 
@@ -71,52 +96,83 @@ public sealed class SpiBatch
     }
 }
 
-public sealed class SpiCommand : IDisposable
+public sealed class SpiCommand(string sql, SpiConnection? connection = null) : DbCommand
 {
-    private readonly NpgsqlCommand command;
-    private readonly SpiConnection connection;
+    private readonly NpgsqlCommand command = new (sql);
+    private SpiConnection? owner = connection;
 
-    public SpiCommand(string sql, SpiConnection connection = null)
+    [AllowNull]
+    public override string CommandText
     {
-        this.command = new NpgsqlCommand(sql);
-        this.connection = connection;
+        get => command.CommandText;
+        set => command.CommandText = value ?? string.Empty;
     }
 
-    public string CommandText
+    public override CommandType CommandType { get; set; } = CommandType.Text;
+    public override UpdateRowSource UpdatedRowSource { get; set; }
+    public override bool DesignTimeVisible { get; set; }
+    public override int CommandTimeout
     {
-        get => this.command.CommandText;
-        set => this.command.CommandText = value;
-    }
-
-    public NpgsqlParameterCollection Parameters => this.command.Parameters;
-
-    public SpiDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
-    {
-        this.connection?.CheckOpen();
-        if (behavior != CommandBehavior.Default)
+        get => 0;
+        set
         {
-            throw new NotSupportedException($"SPI does not implement {behavior}.");
+            if (value != 0)
+                throw new NotSupportedException("Set PostgreSQL statement_timeout on the calling statement.");
         }
-
-        return Spi.ExecuteReader(this.command);
     }
 
-    public object ExecuteScalar()
+    protected override DbConnection? DbConnection
     {
-        this.connection?.CheckOpen();
-        return Spi.ExecuteScalar(this.command);
+        get => owner;
+        set => owner = (SpiConnection?)value;
     }
 
-    public int ExecuteNonQuery()
+    protected override DbTransaction? DbTransaction
     {
-        using var reader = this.ExecuteReader();
+        get => null;
+        set
+        {
+            if (value != null)
+                throw new NotSupportedException("SPI uses the current transaction.");
+        }
+    }
+
+    protected override DbParameter CreateDbParameter() => new NpgsqlParameter();
+    protected override DbParameterCollection DbParameterCollection => command.Parameters;
+    public new NpgsqlParameterCollection Parameters => command.Parameters;
+    public override void Prepare() => throw new NotSupportedException();
+    public override void Cancel() => throw new NotSupportedException("Cancel the PostgreSQL statement.");
+
+    protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
+    public new SpiDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
+    {
+        owner?.CheckOpen();
+        if (CommandType != CommandType.Text || (behavior & ~CommandBehavior.SequentialAccess) != 0)
+            throw new NotSupportedException($"SPI does not implement {CommandType} / {behavior}.");
+
+        return Spi.ExecuteReader(command);
+    }
+
+    public override object? ExecuteScalar()
+    {
+        using var reader = ExecuteReader();
+        return reader.Read() ? reader.GetValue(0) : null;
+    }
+
+    public override int ExecuteNonQuery()
+    {
+        using var reader = ExecuteReader();
         return reader.RecordsAffected;
     }
 
-    public void Dispose() => this.command.Dispose();
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) command.Dispose();
+        base.Dispose(disposing);
+    }
 }
 
-public sealed class SpiDataReader : IDisposable
+public sealed class SpiDataReader : DbDataReader
 {
     private readonly List<Spi.Result> results;
     private int index;
@@ -127,25 +183,25 @@ public sealed class SpiDataReader : IDisposable
         this.results = results.ToList();
     }
 
-    public int FieldCount => this.index < this.results.Count ? this.Current.Names.Length : 0;
+    public override int FieldCount => this.index < this.results.Count ? this.Current.Names.Length : 0;
 
-    public int RecordsAffected => checked((int)this.results.Sum(r => r.Affected));
+    public override int RecordsAffected => checked((int)this.results.Sum(r => r.Affected));
 
     private Spi.Result Current => this.results[this.index];
 
-    public object this[int ordinal] => this.GetValue(ordinal);
+    public override object this[int ordinal] => this.GetValue(ordinal);
 
-    public object this[string name] => this.GetValue(this.GetOrdinal(name));
+    public override object this[string name] => this.GetValue(this.GetOrdinal(name));
 
-    public bool Read() => this.index < this.results.Count && ++this.row < this.Current.Rows.Length;
+    public override bool Read() => this.index < this.results.Count && ++this.row < this.Current.Rows.Length;
 
-    public bool NextResult()
+    public override bool NextResult()
     {
         this.row = -1;
         return ++this.index < this.results.Count;
     }
 
-    public int GetOrdinal(string name)
+    public override int GetOrdinal(string name)
     {
         int ordinal = Array.IndexOf(this.Current.Names, name);
         if (ordinal < 0)
@@ -156,33 +212,72 @@ public sealed class SpiDataReader : IDisposable
         return ordinal < 0 ? throw new IndexOutOfRangeException(name) : ordinal;
     }
 
-    public string GetName(int ordinal) => this.Current.Names[ordinal];
+    public override string GetName(int ordinal) => this.Current.Names[ordinal];
 
-    public Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(this.Current.Types[ordinal]);
+    public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(this.Current.Types[ordinal]);
 
-    public object GetValue(int ordinal) => this.Current.Rows[this.row][ordinal];
+    public override object GetValue(int ordinal) => this.Current.Rows[this.row][ordinal];
 
-    public bool IsDBNull(int ordinal) => this.GetValue(ordinal) is DBNull;
+    public override bool IsDBNull(int ordinal) => this.GetValue(ordinal) is DBNull;
 
-    public T GetFieldValue<T>(int ordinal)
+    public override T GetFieldValue<T>(int ordinal)
     {
         object value = this.GetValue(ordinal);
-        return value is DBNull && default(T) == null ? default : (T)value;
+        return value is DBNull && default(T) == null ? default! : (T)value;
     }
 
-    public bool GetBoolean(int ordinal) => this.GetFieldValue<bool>(ordinal);
+    public override bool GetBoolean(int ordinal) => this.GetFieldValue<bool>(ordinal);
 
-    public short GetInt16(int ordinal) => this.GetFieldValue<short>(ordinal);
+    public override short GetInt16(int ordinal) => this.GetFieldValue<short>(ordinal);
 
-    public int GetInt32(int ordinal) => this.GetFieldValue<int>(ordinal);
+    public override int GetInt32(int ordinal) => this.GetFieldValue<int>(ordinal);
 
-    public long GetInt64(int ordinal) => this.GetFieldValue<long>(ordinal);
+    public override long GetInt64(int ordinal) => this.GetFieldValue<long>(ordinal);
 
-    public float GetFloat(int ordinal) => this.GetFieldValue<float>(ordinal);
+    public override float GetFloat(int ordinal) => this.GetFieldValue<float>(ordinal);
 
-    public double GetDouble(int ordinal) => this.GetFieldValue<double>(ordinal);
+    public override double GetDouble(int ordinal) => this.GetFieldValue<double>(ordinal);
 
-    public string GetString(int ordinal) => this.GetFieldValue<string>(ordinal);
+    public override string GetString(int ordinal) => this.GetFieldValue<string>(ordinal);
 
-    public void Dispose() => this.results.Clear();
+    public override int Depth => 0;
+    public override bool HasRows => index < results.Count && Current.Rows.Length != 0;
+    private bool closed;
+    public override bool IsClosed => closed;
+
+    public override void Close()
+    {
+        closed = true;
+        results.Clear();
+    }
+
+    public override int GetValues(object[] values)
+    {
+        int count = Math.Min(FieldCount, values.Length);
+        Array.Copy(Current.Rows[row], values, count);
+        return count;
+    }
+
+    public override string GetDataTypeName(int ordinal) => Current.Types[ordinal].ToString();
+    public override IEnumerator GetEnumerator() => new DbEnumerator(this, false);
+    public override Guid GetGuid(int ordinal) => GetFieldValue<Guid>(ordinal);
+    public override DateTime GetDateTime(int ordinal) => GetFieldValue<DateTime>(ordinal);
+    public override decimal GetDecimal(int ordinal) => GetFieldValue<decimal>(ordinal);
+    public override byte GetByte(int ordinal) => GetFieldValue<byte>(ordinal);
+    public override char GetChar(int ordinal) => GetString(ordinal).Single();
+
+    public override long GetBytes(int ordinal, long offset, byte[]? buffer, int start, int count) =>
+        Copy<byte>(GetFieldValue<byte[]>(ordinal), offset, buffer, start, count);
+
+    public override long GetChars(int ordinal, long offset, char[]? buffer, int start, int count) =>
+        Copy<char>(GetString(ordinal), offset, buffer, start, count);
+
+    private static long Copy<T>(ReadOnlySpan<T> source, long offset, T[]? buffer, int start, int count)
+    {
+        if (buffer is null) return source.Length;
+        var remaining = source[checked((int)offset)..];
+        int length = Math.Min(remaining.Length, count);
+        remaining[..length].CopyTo(buffer.AsSpan(start, length));
+        return length;
+    }
 }

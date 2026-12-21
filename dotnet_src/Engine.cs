@@ -344,7 +344,7 @@ namespace PlDotNET
                     argumentArray[i] = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(arguments, i * IntPtr.Size));
                 }
 
-                // Create TriggerData object using the provided parameters
+                using var session = new Spi.Session();
                 var retval = cachedT.UserProcedure(
                         old_row_result,
                         new_row_result,
@@ -395,6 +395,7 @@ namespace PlDotNET
                         }
                     }
 
+                    using var session = new Spi.Session();
                     var retval = cached.UserProcedure(argumentList, output, call_id, call_mode, isnull);
                     return retval;
                 }
