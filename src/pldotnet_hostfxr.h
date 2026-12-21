@@ -22,6 +22,8 @@
 #include <hostfxr.h>
 
 typedef load_assembly_and_get_function_pointer_fn dotnet_loader;
+typedef int(CORECLR_DELEGATE_CALLTYPE *initialize_engine_fn)(const char_t *path);
+const char_t *pldotnet_HostString(const char *value);
 
 /**
  * @brief A function pointer that references Engine.CompileUserFunction().

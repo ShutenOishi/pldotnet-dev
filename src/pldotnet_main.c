@@ -357,6 +357,8 @@ Datum plcsharp_validator(PG_FUNCTION_ARGS) {
 
 void pldotnet_SetDotNetMethods(void) {
     char directory[MAXPGPATH];
+    char module[MAXPGPATH];
+    initialize_engine_fn initialize;
     char library[MAXPGPATH];
     dotnet_loader loader;
 
@@ -365,6 +367,10 @@ void pldotnet_SetDotNetMethods(void) {
 
 #define BIND(name) pldotnet_BindMethod(loader, library, "PlDotNET.Engine, PlDotNET", \
                                        #name, "PlDotNET.Engine+Del" #name ", PlDotNET")
+    SNPRINTF(module, sizeof(module), "%s/pldotnet" DLSUFFIX, pkglib_path);
+    initialize = (initialize_engine_fn)BIND(Initialize);
+    if (initialize(pldotnet_HostString(module)) != 0)
+        elog(ERROR, "pldotnet: cannot register managed imports for %s", module);
     compile_user_function = (compile_user_fn)BIND(CompileUserFunction);
     run_user_function = (run_user_fn)BIND(RunUserFunction);
     run_user_trigger = (run_user_tg_fn)BIND(RunUserTFunction);

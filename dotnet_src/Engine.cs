@@ -35,7 +35,6 @@ namespace PlDotNET
         public string UserHandlerSourceCode;
         public string UserFunctionSourceCode;
         public string FunctionName;
-        public bool SupportNullInput;
         public UserMethod UserProcedure;
         public AssemblyLoadContext UserAssemblyLoadContext;
     }
@@ -65,16 +64,30 @@ namespace PlDotNET
 
         private static readonly Lazy<PortableExecutableReference[]> CompilerReferences = new (CreateCompilerReferences);
 
-        static Engine()
+        public delegate int DelInitialize(IntPtr path);
+
+        // hostfxr can canonicalize the managed directory independently of
+        // PostgreSQL. Use the native module path supplied by the backend.
+        public static int Initialize(IntPtr path)
         {
-            // Resolve P/Invokes back to the same extension that Postgres loaded.
-            // On Windows the managed and native DLL names differ only in case.
-            string file = OperatingSystem.IsWindows() ? "pldotnet.dll" : "pldotnet.so";
-            IntPtr native = NativeLibrary.Load(Path.GetFullPath(Path.Combine(AssemblyDirectory, "..", "..", file)));
-            IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path) =>
-                name == "pldotnet" ? native : IntPtr.Zero;
-            NativeLibrary.SetDllImportResolver(typeof(Elog).Assembly, Resolve);
-            NativeLibrary.SetDllImportResolver(typeof(OutputResult).Assembly, Resolve);
+            try
+            {
+                string? file = OperatingSystem.IsWindows()
+                    ? Marshal.PtrToStringUni(path) : Marshal.PtrToStringUTF8(path);
+                if (file == null || !Path.IsPathFullyQualified(file) || !NativeLibrary.TryLoad(file, out var native))
+                    return 1;
+
+                IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath) =>
+                    name == "pldotnet" ? native : IntPtr.Zero;
+                NativeLibrary.SetDllImportResolver(typeof(Elog).Assembly, Resolve);
+                NativeLibrary.SetDllImportResolver(typeof(OutputResult).Assembly, Resolve);
+                return 0;
+            }
+            catch (Exception)
+            {
+                // Never let an exception escape a reverse P/Invoke.
+                return 1;
+            }
         }
 
         public unsafe delegate int DelCompileUserFunction(
@@ -570,7 +583,6 @@ namespace PlDotNET
                         UserFunctionSourceCode = userFunctionCode,
                         UserHandlerSourceCode = userHandlerCode,
                         FunctionName = funcName,
-                        SupportNullInput = supportNullInput,
                         UserAssemblyLoadContext = userAlc,
                         UserProcedure = Bind<UserMethod>(userHandlerAssembly, "CallUserFunction"),
                     };

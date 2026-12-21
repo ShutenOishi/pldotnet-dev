@@ -25,7 +25,7 @@
 
 /* hostfxr uses UTF-16 on Windows. The installation path comes from
  * PostgreSQL's native executable path, not from SQL text. */
-static const char_t *host_string(const char *value) {
+const char_t *pldotnet_HostString(const char *value) {
 #ifdef _WIN32
     int length = MultiByteToWideChar(CP_ACP, 0, value, -1, NULL, 0);
     char_t *result = palloc_array(char_t, length);
@@ -107,7 +107,7 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
             elog(ERROR, "pldotnet: managed installation path too long");
         if (stat(filename, &st) != 0 || stat(library, &st) != 0)
             continue;
-        candidate = host_string(pstrdup(filename));
+        candidate = pldotnet_HostString(pstrdup(filename));
         if (resolve(candidate, NULL, resolved_framework, &actual) == 0 &&
             actual == major) {
             config = candidate;
@@ -132,8 +132,8 @@ void *pldotnet_BindMethod(dotnet_loader loader, const char *library_path,
                           const char *type, const char *method,
                           const char *delegate_type) {
     void *target = NULL;
-    int rc = loader(host_string(library_path), host_string(type),
-                    host_string(method), host_string(delegate_type), NULL, &target);
+    int rc = loader(pldotnet_HostString(library_path), pldotnet_HostString(type),
+                    pldotnet_HostString(method), pldotnet_HostString(delegate_type), NULL, &target);
 
     if (rc != 0 || !target)
         elog(ERROR, "pldotnet: cannot bind %s from %s (0x%x)",
