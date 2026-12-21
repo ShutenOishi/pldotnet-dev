@@ -8,6 +8,8 @@ INSERT INTO ef_items ("Label", "Amount") VALUES ('caller', 7), (NULL, 2);
 CREATE FUNCTION ef_probe(minimum int, label text) RETURNS int LANGUAGE plcsharp STRICT AS $$
     using var db = new Store(SpiDb.Options<Store>());
     var items = db.Set<Item>();
+    if (db.Database.GetDbConnection() is not SpiConnection || db.Database.GetConnectionString() is { Length: > 0 })
+        throw new Exception("expected a connection-string-free SPI context");
     var projection = items.Where(i => i.Amount >= minimum).Select(i => i.Label).Single();
     if (projection != "caller" || items.Count(i => i.Label == null) != 1)
         throw new Exception("filter/projection or NULL failed");
@@ -28,11 +30,21 @@ CREATE FUNCTION ef_probe(minimum int, label text) RETURNS int LANGUAGE plcsharp 
     catch (DbUpdateException e) when (e.GetBaseException() is PostgresException { SqlState: "23505" }) { }
     db.ChangeTracker.Clear();
     if (items.Count() != 2) throw new Exception("partial SaveChanges");
+    items.Remove(new Item { Id = 100000 });
+    try { db.SaveChanges(); throw new Exception("missing concurrency error"); }
+    catch (DbUpdateConcurrencyException e) when (e.Entries.Count == 1) { }
+    db.ChangeTracker.Clear();
     items.Add(new Item { Label = label, Amount = total });
-    db.SaveChanges();
+    if (db.SaveChangesAsync().GetAwaiter().GetResult() != 1 ||
+        items.CountAsync().GetAwaiter().GetResult() != 3 ||
+        Count(db, 5) != 2 || Count(db, 40) != 1)
+        throw new Exception("compiled query or synchronous async fallback failed");
     return total;
 
 // plcsharp-members
+    private static readonly Func<Store, int, int> Count =
+        EF.CompileQuery((Store db, int n) => db.Set<Item>().Count(i => i.Amount >= n));
+
     public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder model) =>
@@ -56,6 +68,7 @@ BEGIN
     IF NOT EXISTS (SELECT FROM ef_items WHERE "Label" = tag AND "Amount" = 42) THEN
         RAISE EXCEPTION 'caller could not see EF writes';
     END IF;
+    RAISE NOTICE 'PASS EF compiled query, concurrency conflict and synchronous async fallback';
     RAISE NOTICE 'PASS EF filter, projection, uncommitted rows, CRUD, identity, SUM=42 and failed-save rollback';
 END
 $check$;
