@@ -17,6 +17,7 @@ PKG_LIBDIR = $(shell $(PG_CONFIG) --pkglibdir)
 MODULE_big = pldotnet
 EXTENSION = pldotnet
 DATA = pldotnet--0.9.sql pldotnet--0.10.sql pldotnet--0.9--0.10.sql
+DOCS = LICENSE NOTICE
 
 OBJS = src/pldotnet_hostfxr.o src/pldotnet.o src/pldotnet_conversions.o src/pldotnet_main.o src/pldotnet_spi.o
 
@@ -29,6 +30,7 @@ endif
 CURRENT_DIR = $(shell pwd)
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
+docmoduledir = pldotnet
 
 pldotnet-install: install
 	dotnet publish dotnet_src/PlDotNET.csproj $(PUBLISH_FLAGS) -f net10.0 -o "$(DESTDIR)$(PKG_LIBDIR)/pldotnet-managed/net10.0"

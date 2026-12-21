@@ -9,6 +9,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("managed", type=Path, help="installed pldotnet-managed directory")
 parser.add_argument("runtime", choices=["10", "11"])
+parser.add_argument("--xunit", action="store_true", help="also run the client tests in a new database")
 args = parser.parse_args()
 os.chdir(root)
 os.environ["PGCLIENTENCODING"] = "UTF8"
@@ -36,9 +37,11 @@ psql("-c", """BEGIN;
 psql("-f", "tests/smoke.sql")
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")
+psql("-f", "tests/privileges.sql")
 psql("-f", "tests/resources.sql")
-psql("-c", """CREATE TABLE automated_test_results
-              (id serial PRIMARY KEY, feature text, test_name text, result boolean)""")
+results_table = """CREATE TABLE automated_test_results
+                   (id serial PRIMARY KEY, feature text, test_name text, result boolean)"""
+psql("-c", results_table)
 for path in sorted(Path("tests/csharp").glob("*.sql")):
     print(f"Running {path}", flush=True)
     psql("-f", path)
@@ -53,3 +56,23 @@ psql("-c", """
         END IF;
     END $$;
 """)
+
+if args.xunit:
+    # These tests are ordinary Npgsql clients of the disposable, trust-auth
+    # cluster. Their functions overlap the SQL suite, so use a fresh database.
+    db = "pldotnet_xunit"
+    psql("-c", f"CREATE DATABASE {db}")
+    psql("-d", db, "-c", f"CREATE EXTENSION pldotnet; {results_table}")
+    client = (f"Host={os.environ['PGHOST']};Port={os.environ['PGPORT']};"
+              f"Database={db};Username={os.environ['PGUSER']}")
+    subprocess.run(["dotnet", "test", "tests/xUnit", "-c", "Release", "-f", tfm],
+                   env={**os.environ, "DATABASE_CONNECTION_STRING": client}, check=True)
+    psql("-d", db, "-c", """
+        DO $$
+        BEGIN
+            IF (SELECT count(*) FROM automated_test_results) < 426 OR
+               EXISTS (SELECT FROM automated_test_results WHERE result IS NOT TRUE) THEN
+                RAISE EXCEPTION 'failed or missing xUnit database checks';
+            END IF;
+        END $$;
+    """)

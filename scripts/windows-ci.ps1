@@ -61,7 +61,6 @@ function Build-Extension {
     Invoke-Logged 'build' 'cmake.exe' @('--build', $build, '--config', 'Release', '--parallel')
     $stage = Join-Path $WorkDir 'stage'
     Invoke-Logged 'build' 'cmake.exe' @('--install', $build, '--config', 'Release', '--prefix', $stage)
-    Copy-Item LICENSE,NOTICE -Destination $stage
     $package = Join-Path $logs 'pldotnet-win-x64.zip'
     Compress-Archive -Path "$stage\*" -DestinationPath $package -Force
     Expand-Archive -Path $package -DestinationPath $pg -Force
@@ -92,7 +91,7 @@ function Test-Extension {
         $env:PGPORT = "$Port"
         $env:PGUSER = 'postgres'
         $env:PGDATABASE = 'postgres'
-        Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime)
+        Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime, '--xunit')
     }
     finally {
         if (Test-Path "$data\postmaster.pid") {
