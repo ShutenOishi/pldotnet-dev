@@ -136,9 +136,10 @@ namespace PlDotNET
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new ArgumentException("Assembly links are not supported.");
                 using var stream = File.OpenRead(file);
-                compilation = compilation.AddReferences(MetadataReference.CreateFromStream(stream));
-                stream.Position = 0;
                 context.LoadFromStream(stream);
+                stream.Position = 0;
+                // Roslyn takes ownership of the stream.
+                compilation = compilation.AddReferences(MetadataReference.CreateFromStream(stream));
             }
             else
             {

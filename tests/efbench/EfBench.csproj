@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="obj/Compiled/*.cs" Condition="'$(CompiledModel)' == 'true'" />
+    <ProjectReference Include="../../dotnet_src/TypeHandlers/PlDotNET.Handlers.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EfVersion)" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
