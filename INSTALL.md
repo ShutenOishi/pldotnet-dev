@@ -1,4 +1,4 @@
-> **Historical upstream instructions.** For this C# verification branch, follow [Windows support](docs/windows-support.md).
+> **Historical upstream instructions.** For this C# verification branch, follow [Windows and Linux build guide](docs/windows-support.md).
 
 # 1. Installation Guide
 

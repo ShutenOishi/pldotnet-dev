@@ -1,123 +1,42 @@
-![PL.NET LOGO](./PL-NET_LOGO.png)
+![PL/.NET logo](./PL-NET_LOGO.png)
 
-# PL/.NET
+# PL/C# based on PL/.NET
 
-This verification branch targets **C# only** on PostgreSQL 19 and .NET 11.
-See the [Windows build and smoke tests](docs/windows-support.md) for setup,
-the supported SPI API, and limitations. The upstream guides and benchmark
-results describe the original 2024 release.
+PL/C# is the working name for this C#-only derivative of **PL/.NET by Brick Abode**. This development branch targets PostgreSQL 19 on Windows x64 and Linux x64. A single installation includes separate engines for .NET 10 and .NET 11. The extension is still named `pldotnet` and the SQL language is `plcsharp`.
 
-## Usage examples
+**Only allow trusted administrators to author functions.** PL/C# runs arbitrary code with the PostgreSQL service account's OS privileges. Review [permissions, grants and resource limits](docs/deployment.md) before installation.
 
-Here is an example that returns a set of records in C#:
+## First query
+
+Follow the [build and verification guide](docs/windows-support.md) to install into a disposable UTF-8 database. As a superuser, try a scalar function.
 
 ```sql
-CREATE OR REPLACE FUNCTION dynamic_record_generator_srf(lim INT8)
-RETURNS SETOF record
-AS $$
-    var upperLimit = lim.HasValue ? lim : System.Int32.MaxValue;
-    for(long i=0;i<upperLimit;i++){ yield return new object?[] { i, $"Number is {i}" }; }
-$$ LANGUAGE plcsharp;
-select * from dynamic_record_generator_srf(10) as record(a int8, b text);
+CREATE EXTENSION pldotnet;
+
+CREATE FUNCTION plus_one(i integer) RETURNS integer
+    LANGUAGE plcsharp STRICT
+    AS $$ return checked(i + 1); $$;
+
+SELECT plus_one(41);
 ```
 
-See `tests/csharp` for more examples.
+The expected result is `42`. See [the SQL tests](tests/csharp) for nullable inputs, records, sets, array and range handling, anonymous blocks, procedures and triggers. The [type mappings](dotnet_src/TypeHandlers/Handler.cs) and [SPI examples](tests/csharp/testspi.sql) show which types and operations are implemented.
 
-## Major features
+## Query the current session
 
-PL/.NET supports C# functions and procedures, anonymous blocks, IN/OUT/INOUT
-arguments, iterators returning sets, records, table functions and triggers.
-Row triggers can inspect old and new values and rewrite rows where PostgreSQL
-permits it.
+Use [EF Core over SPI](docs/efcore-spi.md) to run LINQ and `SaveChanges` against the caller's transaction without a connection string. For a mapped context named `Store` the function body can be as small as
 
-## Data type support
+```csharp
+using var db = new Store(SpiDb.Options<Store>());
+return db.Set<Item>().Where(i => i.Amount >= minimum).Sum(i => i.Amount);
+```
 
-We support 36 PostgreSQL types, with all mapped to their NPGSQL-standard
-dotnet types.  The only notable exceptions are multirange, enum, and
-struct types, all of which we hope to add in the future.  All datatypes
-are nullable, have full array support.
+Start with the [complete temporary-table example](docs/efcore-spi.md#try-it-in-one-psql-session) or the [executable CRUD test](tests/efcore.sql). For direct SQL, pass a disconnected Npgsql command to [the SPI adapter](docs/windows-support.md#in-process-sql). Work stays on the PostgreSQL backend thread and results are buffered.
 
-| PostgreSQL type  | Dotnet type                      |
-|------------------|----------------------------------|
-| BitString        | BitArray                         |
-| Bool             | bool                             |
-| Box              | NpgsqlBox                        |
-| Bytea            | byte[]                           |
-| Cidr             | (IPAddress Address, int Netmask) |
-| Circle           | NpgsqlCircle                     |
-| Date             | DateOnly                         |
-| DateRange        | DateOnly, DateHandler            |
-| Double           | double                           |
-| Float            | float                            |
-| Inet             | (IPAddress Address, int Netmask) |
-| Interval         | NpgsqlInterval                   |
-| Int              | int                              |
-| IntRange         | int, IntHandler                  |
-| Json             | string                           |
-| Line             | NpgsqlLine                       |
-| LineSegment      | NpgsqlLSeg                       |
-| Long             | long                             |
-| LongRange        | long, LongHandler                |
-| Macaddr8         | PhysicalAddress                  |
-| Macaddr          | PhysicalAddress                  |
-| Money            | decimal                          |
-| Path             | NpgsqlPath                       |
-| Point            | NpgsqlPoint                      |
-| Polygon          | NpgsqlPolygon                    |
-| Record           | object[]                         |
-| Short            | short                            |
-| String           | string                           |
-| Timestamp        | DateTime                         |
-| TimestampRange   | DateTime, TimestampHandler       |
-| TimestampTz      | DateTime                         |
-| TimestampTzRange | DateTime, TimestampTzHandler     |
-| Time             | TimeOnly                         |
-| TimeTz           | DateTimeOffset                   |
-| Uuid             | Guid                             |
-| VarBitString     | BitArray                         |
+## Project status
 
-## SPI
+- [PG19 CI matrix](https://github.com/ShutenOishi/pldotnet-dev/actions/workflows/windows.yml?query=branch%3Amodernize-efcore) covers both operating systems and runtime majors.
+- [Measurements](docs/measurements.md) compare allocations, cold startup and EF compilation choices.
+- [Roadmap](docs/plcsharp-roadmap.md) records naming options, upgrade boundaries and remaining release work.
 
-Use `Spi.ExecuteScalar(cmd)` or `Spi.ExecuteReader(cmd)` with an Npgsql
-command to run SQL in the current PostgreSQL session. Generated C# also
-provides a synchronous compatibility API for earlier server-side examples.
-See the [SPI example and limitations](docs/windows-support.md#in-process-sql)
-and the [C# SPI regression tests](tests/csharp/testspi.sql).
-
-Here are our currently tested SPI operations:
-
-- Data Manipulation Language (DML) Operations
-    - Select
-    - Insert
-    - Update
-    - Delete
-- Data Definition Language (DDL) Operations
-    - Create Table
-    - Alter Table
-    - Drop Table
-    - Truncate
-    - Create Index
-    - Drop Index
-    - Create View
-    - Drop View
-    - Create Function
-    - Call Function
-    - Drop Function
-    - Create Procedure
-    - Call Procedure
-    - Drop Procedure
-- Transaction Control
-    - Begin Transaction
-    - Commit
-    - Rollback
-- Supported Data Types
-    - Basic types
-    - Array types
-    - Record
-
-## Getting started
-
-Follow the [build and verification guide](docs/windows-support.md).
-The GitHub Actions workflow tests a clean Windows x64 installation.
-The C# language runs with the server account's privileges. Restrict its
-use to trusted authors.
+The original installation guides, wiki, packaging recipes and earlier benchmarks are historical. See the [PostgreSQL License](LICENSE), [NOTICE](NOTICE) and original file-level credits.
