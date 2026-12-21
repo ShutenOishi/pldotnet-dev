@@ -12,15 +12,19 @@ CREATE FUNCTION smoke_add(a integer, b integer) RETURNS integer AS $$
     return a + b;
 $$ LANGUAGE plcsharp;
 
-CREATE FUNCTION smoke_squares(n integer) RETURNS SETOF integer AS $$
-    for (int i = 1; i <= n; ++i)
+CREATE FUNCTION smoke_squares(integer) RETURNS SETOF integer AS $$
+    for (int i = 1; i <= arg1; ++i)
         yield return i * i;
 $$ LANGUAGE plcsharp STRICT;
 
 -- Both the table and its uncommitted rows are visible only to this session.
 BEGIN;
 CREATE TEMP TABLE probe (amount integer);
-INSERT INTO probe VALUES (19), (21);
+DO $$
+    using var cmd = new NpgsqlCommand("INSERT INTO pg_temp.probe VALUES (19), (21)");
+    if (cmd.ExecuteNonQuery() != 2)
+        throw new Exception("expected two SPI inserts");
+$$ LANGUAGE plcsharp;
 CREATE FUNCTION smoke_spi(increment integer) RETURNS integer AS $$
     using var cmd = new Npgsql.NpgsqlCommand("SELECT sum(amount)::int + $1 FROM pg_temp.probe");
     cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, increment);

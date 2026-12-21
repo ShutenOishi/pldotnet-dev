@@ -14,6 +14,7 @@
  */
 
 #include "pldotnet_main.h"
+#include <lib/stringinfo.h>
 
 #define ASSERT(x)                                                        \
     if (!(x)) {                                                          \
@@ -417,7 +418,7 @@ static void srf_MemoryContextCallback(void *cbdp) {
                             NULL, 0, NULL, NULL);
     if (res != RETURN_SRF_DONE) {
         elog(WARNING,
-             "BAD: Got result (%d) from freeing function %u on call " UINT64_FORMAT "", res,
+             "Unexpected SRF cleanup result %d for function %u on call " UINT64_FORMAT, res,
              cbd->functionId, cbd->call_id);
     }
 }
@@ -602,8 +603,9 @@ static Datum pldotnet_execute_trigger(
             rv = 0;  // NULL
         }
     } else if (retval == RETURN_ERROR) {
-        elog(ERROR, "pldotnet: trigger function failed");
-        return 0;
+        /* Preserve the original PL/.NET warning and NULL trigger result. */
+        elog(WARNING, "Error encountered in trigger function; returning NULL");
+        rv = 0;
     } else {
         elog(ERROR, "Got unrecognized return value from trigger: %d", retval);
     }
@@ -900,6 +902,17 @@ static bool pldotnet_GetSourceCode(
     char *modes;
     char *input_names;
 
+    /* DO passes one internal InlineCodeBlock to the language handler.
+     * It is not a parameter of the generated C# method. */
+    if (is_inline) {
+        user_function_decl->func_name = "plcsharp_inline_block";
+        user_function_decl->func_ret_type = VOIDOID;
+        user_function_decl->func_body =
+            ((InlineCodeBlock *)DatumGetPointer(PG_GETARG_DATUM(0)))
+                ->source_text;
+        return true;
+    }
+
     args_total = get_func_arg_info(proc, &types, &names, &modes);
     input_names = args_total ? pldotnet_GetSqlParamsName(names, args_total) : NULL;
 
@@ -917,9 +930,9 @@ static bool pldotnet_GetSourceCode(
                 (modes[i] != PROARGMODE_OUT) &&
                 (modes[i] != PROARGMODE_TABLE)) {
                 elog(ERROR, "Illegal argument number %d, '%s', found: type %c",
-                     i, names[i], modes[i]);
+                     i, names ? names[i] : "", modes[i]);
 
-                return -2;
+                return false;
             }
 
             // Second, we count the input and output arguments.
@@ -932,33 +945,19 @@ static bool pldotnet_GetSourceCode(
         }
     }
 
-    if (user_function_decl == NULL) {
-        elog(ERROR, "[pldotnet]: Invalid argument: user_function_decl is null");
-        return false;
-    }
-
-    if (is_inline) {
-        user_function_decl->func_name = "plcsharp_inline_block";
-        user_function_decl->func_ret_type = VOIDOID;
-        user_function_decl->func_body =
-            ((InlineCodeBlock *)DatumGetPointer(PG_GETARG_DATUM(0)))
-                ->source_text;
-    } else {
-        user_function_decl->func_name = pstrdup(NameStr(procst->proname));
-        user_function_decl->func_ret_type = procst->prorettype;
-        user_function_decl->func_param_names = input_names;
-        user_function_decl->func_param_types = types;
-        user_function_decl->func_param_modes = modes;
-        // This will be 0 for a normal function; we handle that in
-        // pldotnet_CompileUserFunction
-        user_function_decl->num_args = args_total;
-        user_function_decl->num_input_args = args_in;
-        user_function_decl->num_output_values = args_out;
-        user_function_decl->func_body = pldotnet_GetFunctionBody(proc, procst);
-        user_function_decl->retset = procst->proretset;
-        // user_function_decl->is_trigger = CALLED_AS_TRIGGER(fcinfo);
-        user_function_decl->is_trigger = (procst->prorettype == TRIGGEROID);
-    }
+    user_function_decl->func_name = pstrdup(NameStr(procst->proname));
+    user_function_decl->func_ret_type = procst->prorettype;
+    user_function_decl->func_param_names = input_names;
+    user_function_decl->func_param_types = types;
+    user_function_decl->func_param_modes = modes;
+    // This will be 0 for a normal function; we handle that in
+    // pldotnet_CompileUserFunction
+    user_function_decl->num_args = args_total;
+    user_function_decl->num_input_args = args_in;
+    user_function_decl->num_output_values = args_out;
+    user_function_decl->func_body = pldotnet_GetFunctionBody(proc, procst);
+    user_function_decl->retset = procst->proretset;
+    user_function_decl->is_trigger = (procst->prorettype == TRIGGEROID);
 
     return true;
 }
@@ -1001,38 +1000,19 @@ static const char *pldotnet_GetFunctionBody(HeapTuple proc,
 
 // Makes a pldotnet-style array of IN/INOUT parameter names
 static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
-    char *sql_params = NULL;
-    const char *space = " ";
-    size_t buffer_size = 0;
-    int written = 0;
-
-    if (!names) elog(ERROR, "pldotnet requires named arguments");
-
+    StringInfoData params;
+    initStringInfo(&params);
     for (int i = 0; i < input_names; i++) {
-        buffer_size += strlen(names[i]);
-    }
-
-    buffer_size += ((strlen(space) * input_names) + 1);
-    sql_params = (char *)palloc(buffer_size);
-    sql_params[0] = '\0';  // Ensure sql_params is empty to start
-
-    for (int i = 0; i < input_names; i++) {
-        /* copy the arg name */
-        int new_written = snprintf(sql_params + written, buffer_size - written,
-                                   "%s%s", names[i],
-                                   // Add space only if it's not the last name
-                                   (i < input_names - 1) ? space : "");
-
-        if ((new_written < 0) || (new_written >= buffer_size - written)) {
-            // we got an error; abort
-            pfree(sql_params);
-            elog(ERROR, "Error writing SQL Param names");
-            return NULL;  // not reached
+        if (i) appendStringInfoChar(&params, ' ');
+        if (names && names[i] && names[i][0]) {
+            if (strchr(names[i], ' '))
+                elog(ERROR, "pldotnet: spaces in argument names are unsupported");
+            appendStringInfoString(&params, names[i]);
+        } else {
+            appendStringInfo(&params, "arg%d", i + 1);
         }
-        written += new_written;
     }
-
-    return sql_params;
+    return params.data;
 }
 
 static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_args) {

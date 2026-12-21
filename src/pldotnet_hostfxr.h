@@ -52,26 +52,6 @@ typedef int(CORECLR_DELEGATE_CALLTYPE *run_user_tg_fn)(
     char **arguments, int nargs);
 
 /**
- * @brief A function pointer that references Engine.BuildDatumList().
- *
- */
-typedef void *(CORECLR_DELEGATE_CALLTYPE *build_datum_list_fn)(void);
-
-/**
- * @brief A function pointer that references Engine.AddDatumToList().
- *
- */
-typedef void(CORECLR_DELEGATE_CALLTYPE *add_datum_to_list_fn)(void *list,
-                                                              void *datum);
-
-/**
- * @brief A function pointer that references Engine.FreeGenericGCHandle().
- *
- */
-typedef void(CORECLR_DELEGATE_CALLTYPE *free_generic_gchandle_fn)(
-    void *gchandle);
-
-/**
  * @brief A function pointer that references Engine.UnloadAssemblies().
  *
  */
