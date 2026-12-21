@@ -1,0 +1,168 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Runtime.InteropServices;
+using Npgsql;
+using PlDotNET.Common;
+
+namespace PlDotNET.Handler;
+
+/// <summary>Execute a disconnected Npgsql command on PostgreSQL's current backend.</summary>
+public static class Spi
+{
+    public static SpiDataReader ExecuteReader(NpgsqlCommand command)
+    {
+        if (command.Connection != null || command.CommandType != CommandType.Text)
+        {
+            throw new NotSupportedException("SPI requires a disconnected text command.");
+        }
+
+        return new SpiDataReader(Execute(command.CommandText, command.Parameters));
+    }
+
+    public static object ExecuteScalar(NpgsqlCommand command)
+    {
+        using var reader = ExecuteReader(command);
+        return reader.Read() ? reader.GetValue(0) : null;
+    }
+
+    internal static IEnumerable<Result> Execute(string sql, NpgsqlParameterCollection parameters)
+    {
+        var types = new OID[parameters.Count];
+        var values = new IntPtr[parameters.Count];
+        var nulls = new byte[parameters.Count];
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var parameter = parameters[i];
+            if (parameter.Direction != ParameterDirection.Input)
+            {
+                throw new NotSupportedException("SPI supports input parameters only.");
+            }
+
+            types[i] = DatumConversion.ParameterOid(parameter);
+            object value = parameter.Value;
+            bool isNull = value is null or DBNull;
+            nulls[i] = (byte)(isNull ? 'n' : ' ');
+            if (!isNull)
+            {
+                values[i] = DatumConversion.OutputNullableValue(types[i], value);
+            }
+        }
+
+        foreach (string statement in SpiSql.Statements(sql, parameters))
+        {
+            IntPtr table = pldotnet_SPIExecute(statement, types.Length, types, values, nulls, out ulong processed, out IntPtr error);
+            ThrowIfError(error);
+            if (table == IntPtr.Zero)
+            {
+                yield return new Result(Array.Empty<string>(), Array.Empty<OID>(), Array.Empty<object[]>(), checked((long)processed));
+                continue;
+            }
+
+            Result result;
+            try
+            {
+                result = ReadTable(table, checked((int)processed));
+            }
+            finally
+            {
+                pldotnet_FreeTable(table);
+            }
+
+            yield return result;
+        }
+    }
+
+    internal static void EndTransaction(bool commit)
+    {
+        pldotnet_SPIEndTransaction(commit, out IntPtr error);
+        ThrowIfError(error);
+    }
+
+    // Copy everything before returning to user code. No PostgreSQL pointers
+    // survive a nested command, SPI_finish, a transaction boundary or GC.
+    private static Result ReadTable(IntPtr table, int count)
+    {
+        int columns = pldotnet_GetTableColumnNumber(table);
+        var names = new IntPtr[columns];
+        var types = new OID[columns];
+        var values = new IntPtr[columns];
+        var nulls = new byte[columns];
+        var rows = new object[count][];
+        pldotnet_GetColProps(table, types, names);
+
+        for (int row = 0; row < count; row++)
+        {
+            pldotnet_GetRow(table, row, values, nulls);
+            rows[row] = new object[columns];
+            for (int col = 0; col < columns; col++)
+            {
+                rows[row][col] = nulls[col] != 0
+                    ? DBNull.Value
+                    : DatumConversion.InputValue(values[col], types[col]);
+            }
+        }
+
+        return new Result(Array.ConvertAll(names, Marshal.PtrToStringUTF8), types, rows, 0);
+    }
+
+    private static void ThrowIfError(IntPtr error)
+    {
+        if (error == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            IntPtr message = pldotnet_SPIError(error, out IntPtr state);
+            throw new PostgresException(Marshal.PtrToStringUTF8(message), "ERROR", "ERROR", Marshal.PtrToStringUTF8(state));
+        }
+        finally
+        {
+            pldotnet_FreeErrorData(error);
+        }
+    }
+
+    [DllImport("pldotnet")]
+    private static extern IntPtr pldotnet_SPIExecute(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sql,
+        int count,
+        OID[] types,
+        IntPtr[] values,
+        byte[] nulls,
+        out ulong processed,
+        out IntPtr error);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_SPIEndTransaction([MarshalAs(UnmanagedType.I1)] bool commit, out IntPtr error);
+
+    [DllImport("pldotnet")]
+    private static extern IntPtr pldotnet_SPIError(IntPtr error, out IntPtr state);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_FreeErrorData(IntPtr error);
+
+    [DllImport("pldotnet")]
+    private static extern int pldotnet_GetTableColumnNumber(IntPtr table);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_GetColProps(IntPtr table, [Out] OID[] types, [Out] IntPtr[] names);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_GetRow(IntPtr table, int row, [Out] IntPtr[] values, [Out] byte[] nulls);
+
+    [DllImport("pldotnet")]
+    private static extern void pldotnet_FreeTable(IntPtr table);
+
+    internal sealed class Result(string[] names, OID[] types, object[][] rows, long affected)
+    {
+        public string[] Names { get; } = names;
+
+        public OID[] Types { get; } = types;
+
+        public object[][] Rows { get; } = rows;
+
+        public long Affected { get; } = affected;
+    }
+}

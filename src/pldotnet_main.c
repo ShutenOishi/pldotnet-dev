@@ -36,10 +36,10 @@ PG_FUNCTION_INFO_V1(plcsharp_validator);
 
 HTAB *procedures = NULL;
 
-compile_user_fn compile_user_function = nullptr;
-unload_assemblies_fn unload_assemblies = nullptr;
-run_user_fn run_user_function = nullptr;
-run_user_tg_fn run_user_trigger = nullptr;
+compile_user_fn compile_user_function = NULL;
+unload_assemblies_fn unload_assemblies = NULL;
+run_user_fn run_user_function = NULL;
+run_user_tg_fn run_user_trigger = NULL;
 
 // Give each SRF instance a distinct id
 static uint64_t global_srf_id = 0;
@@ -621,9 +621,9 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     HeapTuple proc;
     TupleDesc desc;
     Form_pg_proc procst;
-    pldotnet_UserFunctionDeclaration *function_decl = nullptr;
-    void *arglist = nullptr;
-    bool *nullmap = nullptr;
+    pldotnet_UserFunctionDeclaration *function_decl = NULL;
+    void *arglist = NULL;
+    bool *nullmap = NULL;
     int num_output_values = -1, retval;
     bool retset, rettuple, is_trigger;
     Oid resultTypeId = 0;
@@ -694,7 +694,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         // impossible in SQL
         ERETURN("Function cannot be a trigger and return a set.");
     }
-    if (nullptr == function_decl || nullptr == run_user_function) {
+    if (NULL == function_decl || NULL == run_user_function) {
         ERETURN("[pldotnet]: Could not load function_decl");
     }
 
@@ -709,7 +709,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     arglist = pldotnet_BuildArgumentList(fcinfo, function_decl->num_input_args);
     nullmap = function_decl->support_null_input
                   ? pldotnet_BuildNullArgumentList(fcinfo, function_decl->num_input_args)
-                  : nullptr;
+                  : NULL;
 
     // Handle Set Returning Function
     if (retset) {
@@ -867,7 +867,7 @@ static bool pldotnet_BuildFunctionDecl(
     bool validation, pldotnet_UserFunctionDeclaration *function_decl) {
     Form_pg_proc procst = (Form_pg_proc)GETSTRUCT(proc);
 
-    if (nullptr == function_decl)
+    if (NULL == function_decl)
         elog(ERROR, "[pldotnet]: Invalid argument, function_decl is null");
 
     /* save some basic data */
@@ -932,7 +932,7 @@ static bool pldotnet_GetSourceCode(
         }
     }
 
-    if (user_function_decl == nullptr) {
+    if (user_function_decl == NULL) {
         elog(ERROR, "[pldotnet]: Invalid argument: user_function_decl is null");
         return false;
     }
@@ -974,25 +974,6 @@ static inline void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc) {
     ReleaseSysCache(proc);
 }
 
-void pldotnet_StartNewMemoryContext(MemoryContextWrapper *config) {
-    config->prev = CurrentMemoryContext;
-    config->curr = AllocSetContextCreate(
-        TopMemoryContext, "PL/NET func_exec_ctx", ALLOCSET_SMALL_SIZES);
-
-    if (nullptr == config->curr)
-        elog(ERROR, "Could not create a new memory context");
-
-    MemoryContextSwitchTo(config->curr);
-}
-
-void pldotnet_ResetMemoryContext(MemoryContextWrapper *config) {
-    if (nullptr == config) return;
-
-    if (config->prev) MemoryContextSwitchTo(config->prev);
-
-    if (config->curr) MemoryContextDelete(config->curr);
-}
-
 static bool pldotnet_CompileUserFunction(
     pldotnet_UserFunctionDeclaration *declaration) {
     // Our C# code understands "num_output_values == 0"
@@ -1020,7 +1001,7 @@ static const char *pldotnet_GetFunctionBody(HeapTuple proc,
 
 // Makes a pldotnet-style array of IN/INOUT parameter names
 static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
-    char *sql_params = nullptr;
+    char *sql_params = NULL;
     const char *space = " ";
     size_t buffer_size = 0;
     int written = 0;

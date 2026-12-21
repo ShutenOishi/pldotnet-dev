@@ -1100,6 +1100,8 @@ CREATE OR REPLACE PROCEDURE SPITransactionTestRollbackFirst() AS $$
     batch.BatchCommands.Add(new ("CREATE TABLE IF NOT EXISTS TRANSACTION_TEST (a INTEGER, b text);"));
     batch.ExecuteReader();
     var transaction = conn.BeginTransaction();
+    // Keep the setup DDL when the first insert rolls back.
+    transaction.Commit();
     for(i = 0; i < 10; i++)
     {
         command = new NpgsqlCommand($"INSERT INTO TRANSACTION_TEST (a) VALUES ({i})", conn);
@@ -1443,5 +1445,5 @@ SELECT
     (fr.XMLCOL::TEXT = se.XMLCOL::TEXT) AND (fr.JSONCOL::TEXT = se.JSONCOL::TEXT) AND
     (fr.UUIDCOL = se.UUIDCOL) AND (fr.I4RCOL = se.I4RCOL) AND
     (fr.I8RCOL = se.I8RCOL) AND (fr.TSRCOL = se.TSRCOL) AND
-    (fr.TSTZRCOL = se.TSTZRCOL) AND (fr.DRCOL = se.DRCOL) AND
+    (fr.TSTZRCOL = se.TSTZRCOL) AND (fr.DRCOL = se.DRCOL)
 FROM function_result fr, spitest_expected se;

@@ -37,7 +37,7 @@
 #include <assert.h>
 
 #include "pldotnet_hostfxr.h"
-#include "pldotnet_spi.h"
+
 
 extern HTAB *procedures;
 
@@ -77,11 +77,6 @@ typedef enum {
     RETURN_TRIGGER_SKIP = 4,    // Abort the trigger event
     RETURN_TRIGGER_MODIFY = 5,  // The row has been modified
 } ReturnMode;
-
-typedef struct MemoryContextWrapper {
-    MemoryContext prev;
-    MemoryContext curr;
-} MemoryContextWrapper;
 
 /* No pointers to catalog tuples or call-local storage in the cache. */
 typedef struct pldotnet_CacheEntry {
@@ -190,20 +185,6 @@ extern PGDLLEXPORT void pldotnet_Elog(int level, char *message);
  * @return char* the PostgreSQL version like "14.7"
  */
 extern PGDLLEXPORT char *pldotnet_GetPostgreSqlVersion(void);
-
-/**
- * @brief Creates a new memory context.
- *
- * @param config
- */
-void pldotnet_StartNewMemoryContext(MemoryContextWrapper *config);
-
-/**
- * @brief Reverts the created memory context.
- *
- * @param config
- */
-void pldotnet_ResetMemoryContext(MemoryContextWrapper *config);
 
 /**
  * @brief Returns current size of the pldotnet_Result

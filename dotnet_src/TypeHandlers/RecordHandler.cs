@@ -12,11 +12,8 @@
 //
 // </copyright>
 using System;
-using System.Net.NetworkInformation; // for Macaddr
-using Npgsql;
 using System.Runtime.InteropServices;
-using System.Text;
-using NpgsqlTypes;
+using Npgsql;
 using PlDotNET.Common;
 
 namespace PlDotNET.Handler
@@ -67,12 +64,6 @@ namespace PlDotNET.Handler
         [DllImport("pldotnet")]
         public static extern int pldotnet_GetNumberOfRecordAttributes(IntPtr result);
 
-        public static (NpgsqlDbType, object) GetNpgsqlTypeAndValue(object obj)
-        {
-            var parameter = obj as NpgsqlParameter ?? new NpgsqlParameter { Value = obj };
-            return (parameter.NpgsqlDbType, parameter.Value);
-        }
-
 #nullable enable
 
         /// <summary>
@@ -83,15 +74,9 @@ namespace PlDotNET.Handler
         /// <returns>A tuple containing the datum and OID.</returns>
         public static (IntPtr, OID) SingleValueOutput(object value)
         {
-            (NpgsqlDbType dbt, object? obj) = GetNpgsqlTypeAndValue(value);
-
-            if (DBNull.Value.Equals(obj))
-            {
-                obj = null;
-            }
-
-            OID oid = (OID)NpgsqlHelper.FindOid(dbt);
-            IntPtr datum = DatumConversion.OutputNullableValue(oid, obj);
+            var parameter = value as NpgsqlParameter ?? new NpgsqlParameter { Value = value };
+            OID oid = DatumConversion.ParameterOid(parameter);
+            IntPtr datum = DatumConversion.OutputNullableValue(oid, parameter.Value);
 
             return (datum, oid);
         }

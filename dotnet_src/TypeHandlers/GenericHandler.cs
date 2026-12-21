@@ -290,6 +290,11 @@ namespace PlDotNET.Handler
 
             ArrayHandler.pldotnet_GetArrayAttributes(datum, ref typeId, ref ndims, rawDims, ref nullmap);
 
+            if (ndims == 0)
+            {
+                return Array.Empty<T>();
+            }
+
             int[] dims = rawDims[..ndims];
             int nelems = 1;
             for (int i = 0; i < ndims; i++)
@@ -307,7 +312,7 @@ namespace PlDotNET.Handler
 
             if (nullmap != null)
             {
-                int nullmapLen = (nelems / 8) + 1;
+                int nullmapLen = (nelems + 7) / 8;
                 ReadOnlySpan<byte> nativeSpan = new (nullmap, nullmapLen);
                 byte[] nullmapArray = nativeSpan.ToArray();
                 return this.InputArrayWithNull(datums, dims, nullmapArray);
@@ -342,7 +347,6 @@ namespace PlDotNET.Handler
         {
             int nelems = value.Length;
             Array flatArray = Array.CreateInstance(this.GetNullableType(), nelems);
-            flatArray.SetValue(null, 0);
             ArrayManipulation.FlatArray(value, ref flatArray);
 
             // flatArray variable is an one-dimensional array with the .NET types now
@@ -458,20 +462,9 @@ namespace PlDotNET.Handler
         {
             if (!allowsNullElements)
             {
-                try
-                {
-                    return base.InputArrayT(datum);
-                }
-                catch (InvalidCastException)
-                {
-                    throw new InvalidOperationException(
-                        "Cannot read a non-nullable collection of elements because the returned array contains nulls. " +
-                        "Call GetFieldValue with a nullable array instead.");
-                }
-                catch (Exception)
-                {
-                    throw;
-                }
+                // Preserve T[] for ordinary arrays and T?[] when the PostgreSQL
+                // null bitmap is present. This also handles multidimensional arrays.
+                return this.InputArray(datum);
             }
 
             Array array = this.InputArray(datum);

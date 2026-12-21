@@ -23,206 +23,89 @@
 
 #include "pldotnet_spi.h"
 
-bool is_spi_open = false;
+#include <access/htup_details.h>
+#include <access/xact.h>
+#include <utils/memutils.h>
+#include <utils/resowner.h>
 
-const char *pldotnet_ErrorSeverity(int elevel) {
-    const char *prefix;
+/* A PostgreSQL ERROR must not longjmp over a managed stack frame. Roll
+ * back the failed statement before returning control to a C# catch block. */
+SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
+                                   Datum *values, const char *nulls,
+                                   uint64 *processed, ErrorData **error) {
+    MemoryContext caller = CurrentMemoryContext;
+    ResourceOwner owner = CurrentResourceOwner;
+    SPITupleTable *volatile table = NULL;
 
-    switch (elevel) {
-        case DEBUG1:
-        case DEBUG2:
-        case DEBUG3:
-        case DEBUG4:
-        case DEBUG5:
-            prefix = gettext_noop("DEBUG");
-            break;
-        case LOG:
-        case LOG_SERVER_ONLY:
-            prefix = gettext_noop("LOG");
-            break;
-        case INFO:
-            prefix = gettext_noop("INFO");
-            break;
-        case NOTICE:
-            prefix = gettext_noop("NOTICE");
-            break;
-        case WARNING:
-#if PG_VERSION_NUM >= 140000
-        case WARNING_CLIENT_ONLY:
-#endif
-            prefix = gettext_noop("WARNING");
-            break;
-        case ERROR:
-            prefix = gettext_noop("ERROR");
-            break;
-        case FATAL:
-            prefix = gettext_noop("FATAL");
-            break;
-        case PANIC:
-            prefix = gettext_noop("PANIC");
-            break;
-        default:
-            prefix = "???";
-            break;
-    }
-    return prefix;
-}
-
-SPITupleTable *pldotnet_SPIExecute(char *cmd, bool read_only, long limit,
-                                   ErrorData **errorData) {
-    MemoryContextWrapper memory_context;
-    int rv = 0;
-
+    *error = NULL;
+    *processed = 0;
+    BeginInternalSubTransaction(NULL);
     PG_TRY();
     {
-        pldotnet_StartNewMemoryContext(&memory_context);
+        int rc = SPI_execute_with_args(sql, count, types, values, nulls, false, 0);
 
-        rv = SPI_execute(cmd, read_only, limit);
-
-        pldotnet_ResetMemoryContext(&memory_context);
+        if (rc < 0)
+            elog(ERROR, "SPI_execute_with_args: %s", SPI_result_code_string(rc));
+        table = SPI_tuptable;
+        *processed = table ? table->numvals : SPI_processed;
+        ReleaseCurrentSubTransaction();
     }
     PG_CATCH();
     {
-        elog(WARNING,
-             "Exception: pldotnet_SPIExecute. SPI_result = %d. SPI_execute "
-             "returned %d.",
-             SPI_result, rv);
-        pldotnet_ResetMemoryContext(&memory_context);
-        *errorData = CopyErrorData();
+        MemoryContextSwitchTo(caller);
+        *error = CopyErrorData();
         FlushErrorState();
+        RollbackAndReleaseCurrentSubTransaction();
+        table = NULL;
     }
     PG_END_TRY();
-
-    return SPI_tuptable;
+    MemoryContextSwitchTo(caller);
+    CurrentResourceOwner = owner;
+    return table;
 }
 
-SPITupleTable *pldotnet_SPIExecutePlan(SPIPlanPtr plan, Datum *paramValues,
-                                       const char *nullmap, bool read_only,
-                                       long limit, ErrorData **errorData) {
-    MemoryContextWrapper memory_context;
-    int rv = 0;
+/* Only PostgreSQL non-atomic contexts (e.g. a top-level CALL) allow this. */
+void pldotnet_SPIEndTransaction(bool commit, ErrorData **error) {
+    MemoryContext caller = CurrentMemoryContext;
 
+    *error = NULL;
     PG_TRY();
     {
-        pldotnet_StartNewMemoryContext(&memory_context);
-
-        rv = SPI_execute_plan(plan, paramValues, nullmap, read_only, limit);
-
-        pldotnet_ResetMemoryContext(&memory_context);
+        if (commit)
+            SPI_commit();
+        else
+            SPI_rollback();
     }
     PG_CATCH();
     {
-        elog(WARNING,
-             "Exception: pldotnet_SPIExecutePlan. SPI_result = %d. SPI_execute "
-             "returned %d.",
-             SPI_result, rv);
-        pldotnet_ResetMemoryContext(&memory_context);
-        *errorData = CopyErrorData();
-        FlushErrorState();
-    }
-    PG_END_TRY();
-
-    return SPI_tuptable;
-    return SPI_tuptable;
-}
-
-void pldotnet_SPICommit(ErrorData **errorData) {
-    MemoryContextWrapper memory_context;
-
-    PG_TRY();
-    {
-        pldotnet_StartNewMemoryContext(&memory_context);
-        SPI_commit();
-        pldotnet_ResetMemoryContext(&memory_context);
-    }
-    PG_CATCH();
-    {
-        elog(WARNING, "Exception: pldotnet_SPICommit");
-        pldotnet_ResetMemoryContext(&memory_context);
-        *errorData = CopyErrorData();
+        MemoryContextSwitchTo(caller);
+        *error = CopyErrorData();
         FlushErrorState();
     }
     PG_END_TRY();
 }
 
-void pldotnet_SPIRollback(ErrorData **errorData) {
-    MemoryContextWrapper memory_context;
-
-    PG_TRY();
-    {
-        pldotnet_StartNewMemoryContext(&memory_context);
-        SPI_rollback();
-        pldotnet_ResetMemoryContext(&memory_context);
-    }
-    PG_CATCH();
-    {
-        elog(WARNING, "Exception: pldotnet_SPIRollback");
-        pldotnet_ResetMemoryContext(&memory_context);
-        *errorData = CopyErrorData();
-        FlushErrorState();
-    }
-    PG_END_TRY();
+const char *pldotnet_SPIError(ErrorData *error, const char **state) {
+    *state = unpack_sql_state(error->sqlerrcode);
+    return error->message;
 }
 
-int pldotnet_GetTableColumnNumber(SPITupleTable *tupleTable) {
-    return tupleTable != NULL ? (int)tupleTable->tupdesc->natts : 0;
+void pldotnet_FreeErrorData(ErrorData *error) { FreeErrorData(error); }
+
+int pldotnet_GetTableColumnNumber(SPITupleTable *table) {
+    return table->tupdesc->natts;
 }
 
-int pldotnet_GetTableTypeID(SPITupleTable *tupleTable) {
-    return tupleTable != NULL ? (int)tupleTable->tupdesc->tdtypeid : 0;
-}
-
-void pldotnet_GetColProps(int *columnTypes, char **columnNames,
-                          int *columnTypmods, int *columnLens,
-                          SPITupleTable *tupleTable) {
-    int ncols = (int)tupleTable->tupdesc->natts;
-    Form_pg_attribute attr;
-
-    // More attributes can be identified here:
-    // https://doxygen.postgresql.org/tupdesc_8h.html
-
-    for (int i = 0; i < ncols; i++) {
-        attr = TupleDescAttr(tupleTable->tupdesc, i);
-        columnTypes[i] = attr->atttypid;
-        columnNames[i] = NameStr(attr->attname);
-        columnTypmods[i] = (int)(attr->atttypmod);
-        columnLens[i] = (int)(attr->attlen);
+void pldotnet_GetColProps(SPITupleTable *table, Oid *types, char **names) {
+    for (int i = 0; i < table->tupdesc->natts; i++) {
+        Form_pg_attribute attr = TupleDescAttr(table->tupdesc, i);
+        types[i] = attr->atttypid;
+        names[i] = NameStr(attr->attname);
     }
 }
 
-void pldotnet_GetRow(int row, Datum *datums, bool *isNull,
-                     SPITupleTable *tupleTable) {
-    int ncols = (int)tupleTable->tupdesc->natts;
-    Form_pg_attribute attr;
-
-    for (int i = 0; i < ncols; i++) {
-        attr = TupleDescAttr(tupleTable->tupdesc, i);
-        datums[i] = heap_getattr(tupleTable->vals[row], attr->attnum,
-                                 tupleTable->tupdesc, &isNull[i]);
-    }
+void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls) {
+    heap_deform_tuple(table->vals[row], table->tupdesc, values, nulls);
 }
 
-void pldotnet_SPIPrepare(SPIPlanPtr *cmdPointer, char *command, int nargs,
-                         Oid *argTypes, ErrorData **errorData) {
-    MemoryContextWrapper memory_context;
-
-    PG_TRY();
-    {
-        pldotnet_StartNewMemoryContext(&memory_context);
-        *cmdPointer = SPI_prepare(command, nargs, argTypes);
-        pldotnet_ResetMemoryContext(&memory_context);
-    }
-    PG_CATCH();
-    {
-        elog(WARNING, "Exception: pldotnet_SPIPrepare. SPI_result = %d.",
-             SPI_result);
-        pldotnet_ResetMemoryContext(&memory_context);
-        *errorData = CopyErrorData();
-        FlushErrorState();
-    }
-    PG_END_TRY();
-}
-
-void pldotnet_FreeErrorData(ErrorData *errorData) { FreeErrorData(errorData); }
-
-uint64 pldotnet_GetProcessedRowsNumber(void) { return SPI_processed; }
+void pldotnet_FreeTable(SPITupleTable *table) { SPI_freetuptable(table); }

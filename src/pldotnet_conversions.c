@@ -271,8 +271,8 @@ void pldotnet_GetDatumUuidAttributes(void *datum, unsigned char *data) {
 void pldotnet_GetDatumRangeAttributes(Datum inputDatum, bool *isEmpty,
                                       RangeBound **lowerRange,
                                       RangeBound **upperDange) {
-    RangeType *orig_r = nullptr;
-    TypeCacheEntry *typcache = nullptr;
+    RangeType *orig_r = NULL;
+    TypeCacheEntry *typcache = NULL;
     Oid rt_oid;
 
 #if PG_VERSION_NUM >= 110000
@@ -728,7 +728,7 @@ Datum pldotnet_CreateDatumRange(Oid rtOid, Datum lowerDatum, bool lowerInfinite,
 
 #if PG_VERSION_NUM >= 160000
     PG_RETURN_RANGE_P(
-        range_serialize(typcache, &lower, &upper, false, nullptr));
+        range_serialize(typcache, &lower, &upper, false, NULL));
 #elif PG_VERSION_NUM >= 110000
     PG_RETURN_RANGE_P(range_serialize(typcache, &lower, &upper, false));
 #else

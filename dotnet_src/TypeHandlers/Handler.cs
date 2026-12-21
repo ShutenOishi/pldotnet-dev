@@ -17,6 +17,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.NetworkInformation;
+using Npgsql;
 using NpgsqlTypes;
 using PlDotNET.Common;
 
@@ -304,6 +305,75 @@ namespace PlDotNET.Handler
 
                     throw new NotImplementedException($"Datum to {(OID)id} is not supported! Check GetTypeHandler");
             }
+        }
+
+        // A disconnected Npgsql 11 parameter can report Unknown until it
+        // is bound. Use the PL handler types without opening a client socket.
+        public static OID ParameterOid(NpgsqlParameter parameter)
+        {
+            if (parameter.NpgsqlDbType != NpgsqlDbType.Unknown)
+            {
+                return (OID)NpgsqlHelper.FindOid(parameter.NpgsqlDbType);
+            }
+
+            object value = parameter.Value;
+            if (value is null or DBNull)
+            {
+                throw new ArgumentException("Specify NpgsqlDbType for a NULL parameter.");
+            }
+
+            Type type = value.GetType();
+            bool array = type.IsArray && type != typeof(byte[]);
+            if (array)
+            {
+                type = type.GetElementType();
+                type = Nullable.GetUnderlyingType(type) ?? type;
+            }
+
+            // Prefer the general type when several SQL types share a CLR type.
+            OID oid = value switch
+            {
+                DateTime { Kind: DateTimeKind.Utc } => OID.TIMESTAMPTZOID,
+                _ when type == typeof(string) => OID.TEXTOID,
+                _ when type == typeof(DateTime) => OID.TIMESTAMPOID,
+                _ when type == typeof(PhysicalAddress) => OID.MACADDROID,
+                _ when type == typeof(BitArray) => OID.VARBITOID,
+                _ when type == typeof((IPAddress, int)) => OID.INETOID,
+                _ when type == typeof(NpgsqlRange<DateTime>) => OID.TSRANGEOID,
+                _ => default,
+            };
+
+            if (oid == default)
+            {
+                foreach (var pair in SupportedTypes)
+                {
+                    if (pair.Value == type)
+                    {
+                        oid = pair.Key;
+                        break;
+                    }
+                }
+            }
+
+            if (oid == default)
+            {
+                throw new NotSupportedException($"Cannot infer a PostgreSQL type for {type}.");
+            }
+
+            if (!array)
+            {
+                return oid;
+            }
+
+            foreach (var pair in ArrayTypes)
+            {
+                if (pair.Value == oid)
+                {
+                    return pair.Key;
+                }
+            }
+
+            throw new NotSupportedException($"Cannot infer an array type for {oid}.");
         }
 
         public static object InputValue(IntPtr datum, OID type, bool arrayAllowsNullElements = false)

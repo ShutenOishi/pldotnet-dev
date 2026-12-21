@@ -14,6 +14,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PlDotNET.Handler;
+using NpgsqlMultiHostDataSource = PlDotNET.Handler.SpiDataSource;
+using NpgsqlConnection = PlDotNET.Handler.SpiConnection;
+using NpgsqlCommand = PlDotNET.Handler.SpiCommand;
+using NpgsqlDataReader = PlDotNET.Handler.SpiDataReader;
 using PlDotNET.Common;
 
 #nullable enable
