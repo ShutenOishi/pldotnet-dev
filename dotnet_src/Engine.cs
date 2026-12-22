@@ -472,12 +472,10 @@ namespace PlDotNET
             // User function Data
             string funcName = Marshal.PtrToStringUTF8(name)!;
             string? auxParameters = Marshal.PtrToStringUTF8(paramNames);
-            string[] paramNameArray = auxParameters == null ? Array.Empty<string>() : auxParameters.Split(" ");
-            uint[] paramTypeArray = auxParameters == null ? Array.Empty<uint>() : new ReadOnlySpan<uint>(paramTypes, paramNameArray.Length).ToArray();
+            string[] paramNameArray = auxParameters?.Split(' ') ?? [];
+            uint[] paramTypeArray = new ReadOnlySpan<uint>(paramTypes, paramNameArray.Length).ToArray();
             string funcBody = Marshal.PtrToStringUTF8(body)!;
-            byte[] paramModeArray = Array.Empty<byte>();
-
-            paramModeArray = (paramModes != null) ? new ReadOnlySpan<byte>(paramModes, paramNameArray.Length).ToArray() : paramModeArray;
+            byte[] paramModeArray = paramModes == null ? [] : new ReadOnlySpan<byte>(paramModes, paramNameArray.Length).ToArray();
 
             // Check if PL.NET supports all the PostgreSQL types of the user function
             if (!CheckSupportedTypes(returnTypeId, paramTypeArray))

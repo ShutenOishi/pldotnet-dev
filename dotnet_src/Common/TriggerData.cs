@@ -17,57 +17,41 @@ using System.Linq;
 
 namespace PlDotNET.Common
 {
-    public class TriggerData
+    public class TriggerData(
+        object?[] oldRow,
+        object?[] newRow,
+        string triggerName,
+        string triggerWhen,
+        string triggerLevel,
+        string triggerEvent,
+        int relationId,
+        string tableName,
+        string tableSchema,
+        string[] arguments)
     {
-        public TriggerData(
-            object?[] oldRow,
-            object?[] newRow,
-            string triggerName,
-            string triggerWhen,
-            string triggerLevel,
-            string triggerEvent,
-            int relationId,
-            string tableName,
-            string tableSchema,
-            string[] arguments)
-        {
-            this.OldRow = oldRow;
-            this.NewRow = newRow;
-            this.TriggerName = triggerName;
-            this.TriggerWhen = triggerWhen;
-            this.TriggerLevel = triggerLevel;
-            this.TriggerEvent = triggerEvent;
-            this.RelationId = relationId;
-            this.TableName = tableName;
-            this.TableSchema = tableSchema;
-            this.Arguments = arguments;
-        }
-
         // Row-level information for operations
-        public object?[] OldRow { get; set; }
+        public object?[] OldRow { get; set; } = oldRow;
 
-        public object?[] NewRow { get; set; }
+        public object?[] NewRow { get; set; } = newRow;
 
         // Trigger metadata
-        public string TriggerName { get; set; }
+        public string TriggerName { get; set; } = triggerName;
 
-        public string TriggerWhen { get; set; }
+        public string TriggerWhen { get; set; } = triggerWhen;
 
-        public string TriggerLevel { get; set; } // TODO: make this an enum
+        public string TriggerLevel { get; set; } = triggerLevel; // TODO: make this an enum
 
-        public string TriggerEvent { get; set; } // TODO: make this an enum
+        public string TriggerEvent { get; set; } = triggerEvent; // TODO: make this an enum
 
         // Table-related details
-        public int RelationId { get; set; }
+        public int RelationId { get; set; } = relationId;
 
-        // [Obsolete("RelationName is deprecated and may be removed in future releases. Use TableName instead.")]
-        // public string RelationName { get; set; }
-        public string TableName { get; set; }
+        public string TableName { get; set; } = tableName;
 
-        public string TableSchema { get; set; }
+        public string TableSchema { get; set; } = tableSchema;
 
         // Trigger arguments
-        public string[] Arguments { get; set; }
+        public string[] Arguments { get; set; } = arguments;
 
         public override string ToString()
         {

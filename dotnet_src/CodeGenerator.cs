@@ -49,11 +49,8 @@ namespace PlDotNET
         private static readonly Lazy<string> TriggerTemplate = Template("UserTHandler.tcs");
         private static readonly Lazy<string> FunctionTemplate = Template("UserFunction.tcs");
 
-        public byte[] InputModes = new byte[] { (byte)ProArgMode.In, (byte)ProArgMode.InOut };
-        public byte[] OutputModes = new byte[] { (byte)ProArgMode.Out, (byte)ProArgMode.InOut };
-
-        // This is "output modes plus table"; it has nothing to do with trigger
-        public byte[] TOutputModes = new byte[] { (byte)ProArgMode.Out, (byte)ProArgMode.InOut, (byte)ProArgMode.Table };
+        private static bool IsOutput(byte mode) => (ProArgMode)mode is ProArgMode.Out or ProArgMode.InOut;
+        private static bool IsResultColumn(byte mode) => IsOutput(mode) || mode == (byte)ProArgMode.Table;
 
         // taken from catalog/pg_proc.h
         public enum ProArgMode : byte
@@ -127,7 +124,7 @@ namespace PlDotNET
             this.SimpleReturnType = this.ParamModes.Contains((byte)ProArgMode.Table)
                     ? this.GetComplexReturnType(false)
                     : this.SimpleReturnType;
-            if (this.ParamModes.Intersect(this.OutputModes).Any())
+            if (this.ParamModes.Any(IsOutput))
             {
                 this.SimpleReturnType = "void";
                 this.ComplexReturnType = "void";
@@ -144,7 +141,7 @@ namespace PlDotNET
         {
             // We need an NPGSQL object for all arguments: IN/OUT/INOUT.  Thus, we
             // do not filter here by paramMode.
-            List<string> allHandlers = new ();
+            List<string> allHandlers = [];
 
             if ((OID)this.ReturnTypeId != OID.VOIDOID)
             {
@@ -225,7 +222,7 @@ namespace PlDotNET
             sourceCode = sourceCode.Replace("// $srf_cache$", this.BuildSRFCache());
             sourceCode = sourceCode.Replace("// $handler_objects$", this.BuildHandlerObjects());
             sourceCode = sourceCode.Replace("// $srf_begin$", this.BuildSRFBegin());
-            sourceCode = sourceCode.Replace("// $create_arguments$", this.BuildCreateArguments(this.InputModes));
+            sourceCode = sourceCode.Replace("// $create_arguments$", this.BuildCreateArguments());
             sourceCode = sourceCode.Replace("// $user_function_call$", this.BuildFunctionCall());
             sourceCode = sourceCode.Replace("// $srf_middle$", this.BuildSRFMiddle());
             sourceCode = sourceCode.Replace("// $call_set_result$", this.BuildCallSetResult());
@@ -319,7 +316,7 @@ namespace PlDotNET
 
             if (this.ParamModes.Contains((byte)ProArgMode.Table))
             {
-                List<string> table_args = new List<string>();
+                List<string> table_args = [];
                 int argc = this.ParamTypes.Length;
 
                 // assign them
@@ -425,7 +422,7 @@ namespace PlDotNET
             return sb.ToString();
         }
 
-        private string BuildCreateArguments(byte[] paramModes)
+        private string BuildCreateArguments()
         {
             var sb = new System.Text.StringBuilder();
             int argc = this.ParamTypes.Length;
@@ -436,14 +433,9 @@ namespace PlDotNET
 
             for (int i = 0; i < argc; i++)
             {
-                string argType = (this.OutputModes.Contains(this.ParamModes[i]) || this.SupportNullInput) ? $"{this.DotnetTypes[i]}?" : this.DotnetTypes[i];
+                string argType = (IsOutput(this.ParamModes[i]) || this.SupportNullInput) ? $"{this.DotnetTypes[i]}?" : this.DotnetTypes[i];
                 byte paramMode = this.ParamModes[i];
-                if (!this.ParamModes.Contains(paramMode))
-                {
-                    continue;
-                }
-
-                if (this.InputModes.Contains(paramMode))
+                if ((ProArgMode)paramMode is ProArgMode.In or ProArgMode.InOut)
                 {
                     string handler = DatumConversion.GetTypeHandlerName(this.ParamTypes[i]);
                     string null_input = this.SupportNullInput ? $", isnull[{i - skips}]" : string.Empty;
@@ -476,9 +468,8 @@ namespace PlDotNET
         private string BuildFunctionCall()
         {
             var sb = new System.Text.StringBuilder();
-            bool has_output_var = this.ParamModes.Intersect(this.OutputModes).Any();
             string aux = this.SupportNullInput ? "?" : string.Empty;
-            List<string> parameters = new List<string>();
+            List<string> parameters = [];
 
             sb.AppendLine(string.Empty);
 
@@ -576,7 +567,7 @@ namespace PlDotNET
             else if (this.NumOutputValues == 1)
             {
                 // find the 1 output value and return it
-                int output_parameter_offset = Enumerable.Range(0, this.ParamModes.Length).FirstOrDefault(i => this.OutputModes.Contains(this.ParamModes[i]), -1);
+                int output_parameter_offset = Array.FindIndex(this.ParamModes, IsOutput);
                 var outResultName = $"argument_{output_parameter_offset}";
                 string outHandler = DatumConversion.ArrayTypes.ContainsKey((OID)this.ReturnTypeId) ? "OutputNullableArray" : "OutputNullableValue";
 
@@ -596,7 +587,7 @@ namespace PlDotNET
 
                 for (i = 0; i < this.ParamNames.Length; i++)
                 {
-                    if (!this.TOutputModes.Contains(this.ParamModes[i]))
+                    if (!IsResultColumn(this.ParamModes[i]))
                     {
                         sb.AppendLine($"// Skipping non-output-mode ({((char)this.ParamModes[i]).ToString()}) argument {i}");
                         skips += 1;
@@ -623,7 +614,7 @@ namespace PlDotNET
         {
             var sb = new System.Text.StringBuilder();
             string aux = this.SupportNullInput ? "?" : string.Empty;
-            List<string> parameters = new List<string>();
+            List<string> parameters = [];
 
             // A dedicated marker allows inline entity and context declarations
             // alongside a normal function body without escaping the template.
@@ -683,7 +674,7 @@ namespace PlDotNET
             // otherwise the plain type.
             string returnType;
 
-            if (!this.ParamModes.Any(mode => this.TOutputModes.Contains(mode)))
+            if (!this.ParamModes.Any(IsResultColumn))
             {
                 returnType = this.SimpleReturnType;
             }
@@ -692,7 +683,7 @@ namespace PlDotNET
                 // Filter by paramModes to get INOUT, OUT, and TABLE arguments
                 var filteredParams = this.ParamNames.Zip(this.ParamTypes, (name, typeId) => new { Name = name, TypeId = typeId })
                     .Zip(this.ParamModes, (pair, mode) => new { pair.Name, pair.TypeId, Mode = mode })
-                    .Where(param => this.TOutputModes.Contains(param.Mode));
+                    .Where(param => IsResultColumn(param.Mode));
 
 
                 // does not handle `void` return types, as they're meaningless
