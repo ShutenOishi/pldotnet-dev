@@ -1,5 +1,20 @@
 # PL/C# measurements and engineering decisions
 
+## SPI plan hits after 118eb4a
+
+Local Ubuntu 24.04 x64, PG19.0 built with `-O1`, .NET 11.0.0 ReadyToRun. Both builds used the same server, a fresh backend per run and the two SPI cases from [warm.sql](../tests/performance/warm.sql). Each backend ran one warmup and nine timed rounds with rotating controls and verified sums. Order was A, A, B, B, A, B. A is `118eb4a`. B groups live settings by storage type and checks SQL eligibility only on a miss. Values are medians of 27 batches of 5,000 calls in ms. Timing is report-only.
+
+| Workload | PL/C# A → B | PL/pgSQL A → B | SQL A → B | C# / PL/pgSQL A → B |
+| --- | ---: | ---: | ---: | ---: |
+| SPI count | 47.77 → 44.36 | 36.39 → 36.36 | 13.59 → 13.61 | 1.31× → 1.22× |
+| SPI reader | 41.55 → 39.04 | 36.00 → 35.68 | 13.76 → 13.72 | 1.15× → 1.09× |
+
+C# count rounds ranged from 43.69–67.56 ms before and 42.31–94.09 ms after. Reader ranges were 37.58–67.09 and 35.56–86.58 ms. The ranges overlap. The paired medians suggest a modest improvement on this machine. Managed allocation stayed at 592 and 1,200 bytes per call respectively.
+
+A separate instrumented baseline used monotonic timestamps around native stages and `Stopwatch.GetTimestamp()` in managed code. For the last five count/reader pairs, approximate median batch averages per statement were 0.12 µs in parameter binding including cancellation, 0.36 µs checking the plan context, 0.23 µs scanning SQL and finding the plan, and 0.21/0.58 µs entering/leaving the subtransaction. Buffering the average 5.5-row reader took about 0.99 µs including 0.31 µs in timed tuple deformation. A clock read alone cost about 0.05 µs, **per row** in the deformation probe. These overlapping timings include instrumentation and scheduling noise. They are useful for choosing experiments, not additive cost estimates.
+
+The [recovery test](../tests/robustness.sql) runs a SELECT that writes through a function and then fails. The C# catch block must be able to issue another command immediately and see the earlier state. Keep the subtransaction even on a SELECT plan hit. The [plan tests](../tests/spiplans.sql) also check that changing each kind of tracked setting clears an unrelated kept plan.
+
 ## Startup and steady state in 0.11
 
 [Paired run 51133258629](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51133258629) compares `d062446` with `3b3f398`. Within each job both builds used PostgreSQL 19.0 x64, the same runner, [driver](../scripts/benchmark.py) and [EF fixture](../tests/efbench/Bench.cs). The candidate ran first, then the reference on a separate cluster. The jobs used .NET 10.0.16 or 11.0.1 on separate Windows Server 2025 and Ubuntu 24.04 runners. Compare within one row. Medians can drift with machine load, tiering, filesystem caches and run order. [Raw samples](startup-ci.csv) include allocation deltas, control timings and checksums. All four jobs passed the 569 SQL assertions, 436 xUnit tests, separate EF checks, session warmup and cache tests. Timings are report-only.

@@ -77,6 +77,29 @@ $$ LANGUAGE plcsharp;
 -- Count only our marked PG19 plan sources. This checks residency,
 -- independently of execution time or the size of a plan in bytes.
 SET LOCAL pldotnet.max_spi_plans = 3;
+-- An unrelated marked plan must disappear on a change in each GUC storage
+-- group, even if the next query itself could use the same generic plan.
+CREATE FUNCTION plan_mark() RETURNS int LANGUAGE plcsharp AS $$
+    using var c = new NpgsqlCommand("SELECT 42 /*plan_marker*/");
+    return (int)c.ExecuteScalar()!;
+$$;
+DO $test$
+DECLARE setting text;
+BEGIN
+    FOREACH setting IN ARRAY ARRAY['enable_seqscan = off', 'work_mem = 713', 'random_page_cost = 3.125',
+                                    'plan_cache_mode = auto', 'search_path = plan_b, public, pg_catalog'] LOOP
+        PERFORM plan_mark(), plan_mark();
+        IF NOT EXISTS (SELECT FROM pg_backend_memory_contexts
+                       WHERE name = 'CachedPlanSource' AND ident = 'SELECT 42 /*plan_marker*/')
+        THEN RAISE EXCEPTION 'missing marked plan'; END IF;
+        EXECUTE 'SET LOCAL ' || setting;
+        PERFORM plan_sum(1);
+        IF EXISTS (SELECT FROM pg_backend_memory_contexts
+                   WHERE name = 'CachedPlanSource' AND ident = 'SELECT 42 /*plan_marker*/')
+        THEN RAISE EXCEPTION 'stale plan after %', setting; END IF;
+    END LOOP;
+END
+$test$;
 DO $$
     int total = 0;
     for (var i = 0; i < 1000; ++i)

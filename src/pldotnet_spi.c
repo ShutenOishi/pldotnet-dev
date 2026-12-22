@@ -56,14 +56,16 @@ int pldotnet_max_spi_plans;
 
 /* PostgreSQL revalidates a kept plan against its dependencies, search path
  * and RLS. Also refresh on new objects shadowing existing names, and on
- * changes to planning settings that don't invalidate a generic plan. */
-typedef struct PlanSetting {
-    struct config_generic *guc;
-    union config_var_val value;
-} PlanSetting;
-
-static PlanSetting *settings;
-static int setting_count;
+ * changes to planning settings that don't invalidate a generic plan.
+ *
+ * Resolve variable addresses and group by storage type once. Hits then
+ * compare the live settings without walking config_generic or dispatching
+ * on each GUC's type. Enums also use int storage. */
+static struct { bool *variable; bool value; } *plan_bools;
+static struct { int *variable; int value; } *plan_ints;
+static struct { double *variable; double value; } *plan_reals;
+static struct { char **variable; char *value; } *plan_strings;
+static int nbools, nints, nreals, nstrings;
 static Oid plan_role;
 static int plan_security;
 
@@ -76,10 +78,9 @@ static void function_changed(Datum arg, SysCacheIdentifier cache, uint32 hash) {
 }
 
 static void init_settings(void) {
-    int n;
+    int n, count = 0;
     struct config_generic **all = get_guc_variables(&n);
 
-    settings = MemoryContextAllocZero(TopMemoryContext, sizeof(PlanSetting) * n);
     for (int i = 0; i < n; ++i) {
         struct config_generic *g = all[i];
 
@@ -91,7 +92,23 @@ static void init_settings(void) {
             g->group == COMPAT_OPTIONS_OTHER || !strcmp(g->name, "row_security") ||
             !strcmp(g->name, "work_mem") || !strcmp(g->name, "hash_mem_multiplier") ||
             !strcmp(g->name, "max_parallel_workers_per_gather"))
-            settings[setting_count++].guc = g;
+            all[count++] = g;
+    }
+
+    plan_strings = MemoryContextAllocZero(TopMemoryContext, sizeof(*plan_strings) * count);
+    plan_reals = MemoryContextAllocZero(TopMemoryContext, sizeof(*plan_reals) * count);
+    plan_ints = MemoryContextAllocZero(TopMemoryContext, sizeof(*plan_ints) * count);
+    plan_bools = MemoryContextAllocZero(TopMemoryContext, sizeof(*plan_bools) * count);
+    for (int i = 0; i < count; ++i) {
+        struct config_generic *g = all[i];
+
+        switch (g->vartype) {
+            case PGC_BOOL: plan_bools[nbools++].variable = g->_bool.variable; break;
+            case PGC_INT: plan_ints[nints++].variable = g->_int.variable; break;
+            case PGC_ENUM: plan_ints[nints++].variable = g->_enum.variable; break;
+            case PGC_REAL: plan_reals[nreals++].variable = g->_real.variable; break;
+            case PGC_STRING: plan_strings[nstrings++].variable = g->_string.variable; break;
+        }
     }
     pfree(all);
     CacheRegisterRelcacheCallback(relation_changed, (Datum)0);
@@ -102,44 +119,35 @@ static void check_plan_context(void) {
     Oid role;
     int security;
 
-    if (!settings) init_settings();
+    if (!plan_bools) init_settings();
     GetUserIdAndSecContext(&role, &security);
     if (role != plan_role || security != plan_security ||
         plan_capacity != pldotnet_max_spi_plans)
         invalidate_plans = true;
-    for (int i = 0; i < setting_count; ++i) {
-        struct config_generic *g = settings[i].guc;
-        union config_var_val *v = &settings[i].value;
+    for (int i = 0; i < nbools; ++i) {
+        bool value = *plan_bools[i].variable;
+        if (plan_bools[i].value != value) invalidate_plans = true;
+        plan_bools[i].value = value;
+    }
+    for (int i = 0; i < nints; ++i) {
+        int value = *plan_ints[i].variable;
+        if (plan_ints[i].value != value) invalidate_plans = true;
+        plan_ints[i].value = value;
+    }
+    for (int i = 0; i < nreals; ++i) {
+        double value = *plan_reals[i].variable;
+        if (plan_reals[i].value != value) invalidate_plans = true;
+        plan_reals[i].value = value;
+    }
+    for (int i = 0; i < nstrings; ++i) {
+        const char *s = *plan_strings[i].variable;
 
-        switch (g->vartype) {
-            case PGC_BOOL:
-                if (v->boolval != *g->_bool.variable) invalidate_plans = true;
-                v->boolval = *g->_bool.variable;
-                break;
-            case PGC_INT:
-                if (v->intval != *g->_int.variable) invalidate_plans = true;
-                v->intval = *g->_int.variable;
-                break;
-            case PGC_ENUM:
-                if (v->enumval != *g->_enum.variable) invalidate_plans = true;
-                v->enumval = *g->_enum.variable;
-                break;
-            case PGC_REAL:
-                if (v->realval != *g->_real.variable) invalidate_plans = true;
-                v->realval = *g->_real.variable;
-                break;
-            case PGC_STRING: {
-                const char *s = *g->_string.variable;
-
-                if (!s) s = "";
-                if (!v->stringval || strcmp(v->stringval, s)) {
-                    char *copy = MemoryContextStrdup(TopMemoryContext, s);
-                    invalidate_plans = true;
-                    if (v->stringval) pfree(v->stringval);
-                    v->stringval = copy;
-                }
-                break;
-            }
+        if (!s) s = "";
+        if (!plan_strings[i].value || strcmp(plan_strings[i].value, s)) {
+            char *copy = MemoryContextStrdup(TopMemoryContext, s);
+            invalidate_plans = true;
+            if (plan_strings[i].value) pfree(plan_strings[i].value);
+            plan_strings[i].value = copy;
         }
     }
     if (!invalidate_plans) return;
@@ -156,10 +164,10 @@ static void check_plan_context(void) {
 
 /* Keep utility commands and string literals on the one-shot path. For
  * example, a timestamp literal 'now' must not freeze at prepare time. */
-static bool cacheable_statement(const char *sql, int count) {
+static bool cacheable_statement(const char *sql) {
     const char *s = sql + strspn(sql, " \t\r\n");
 
-    if (count > MAX_PLAN_ARGS || strlen(sql) > MAX_PLAN_SQL) return false;
+    if (strlen(sql) > MAX_PLAN_SQL) return false;
     if (!((pg_strncasecmp(s, "select", 6) == 0 ||
            pg_strncasecmp(s, "insert", 6) == 0 ||
            pg_strncasecmp(s, "update", 6) == 0 ||
@@ -187,6 +195,8 @@ static SPIPlanPtr cached_plan(const char *sql, int count, Oid *types) {
         if (entry->last_use < slot->last_use) slot = entry;
     }
 
+    /* Exact SQL hits have already passed the eligibility scan. */
+    if (!cacheable_statement(sql)) return NULL;
     plan = SPI_prepare(sql, count, types);
     if (!plan) elog(ERROR, "SPI_prepare: %s", SPI_result_code_string(SPI_result));
     if (slot->plan) SPI_freeplan(slot->plan);
@@ -253,6 +263,7 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
     *processed = 0;
     PG_TRY();
     {
+        SPIPlanPtr plan = NULL;
         int rc;
 
         BeginInternalSubTransaction(NULL);
@@ -261,8 +272,10 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
         plan_busy = true;
         if (!nested && (pldotnet_max_spi_plans || plan_capacity))
             check_plan_context();
-        if (!nested && plan_capacity && cacheable_statement(sql, count))
-            rc = SPI_execute_plan(cached_plan(sql, count, types), values, nulls, false, limit + 1);
+        if (!nested && plan_capacity && count <= MAX_PLAN_ARGS)
+            plan = cached_plan(sql, count, types);
+        if (plan)
+            rc = SPI_execute_plan(plan, values, nulls, false, limit + 1);
         else
             rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
 

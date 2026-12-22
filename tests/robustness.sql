@@ -53,6 +53,24 @@ $test$;
 BEGIN;
 CREATE TEMP TABLE err_probe (id integer CONSTRAINT probe_key PRIMARY KEY);
 INSERT INTO err_probe VALUES (1);
+-- A SELECT can write before failing. C# must see the pre-statement state
+-- immediately after catching the error, including on a plan hit.
+CREATE FUNCTION write_then_fail() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO err_probe VALUES (2);
+    RAISE division_by_zero;
+END
+$$;
+DO $$
+    using var fail = new NpgsqlCommand("SELECT write_then_fail()");
+    using var check = new NpgsqlCommand("SELECT count(*)::int FROM err_probe");
+    for (int i = 0; i < 2; ++i)
+    {
+        try { fail.ExecuteScalar(); throw new Exception("missed SELECT error"); }
+        catch (PostgresException e) when (e.SqlState == "22012") { }
+        if ((int)check.ExecuteScalar()! != 1) throw new Exception("failed SELECT left a write");
+    }
+$$ LANGUAGE plcsharp;
 CREATE FUNCTION test_limits() RETURNS int LANGUAGE plcsharp AS $$
     using var duplicate = new NpgsqlCommand("INSERT INTO err_probe VALUES (1)");
     try { duplicate.ExecuteNonQuery(); }
