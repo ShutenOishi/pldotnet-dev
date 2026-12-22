@@ -120,7 +120,7 @@ public static partial class Spi
         if (!SpiSql.CanExecuteDirectly(command.CommandText))
         {
             using var reader = ExecuteReader(command);
-            return reader.Read() ? reader.GetValue(0) : null;
+            return reader.FieldCount > 0 && reader.Read() ? reader.GetValue(0) : null;
         }
 
         // A positional scalar still executes the whole statement (including
@@ -143,14 +143,14 @@ public static partial class Spi
         try
         {
             if (processed == 0) return null;
-            if (processed == 1)
-            {
-                OID type = pldotnet_GetScalar(table, out nint value, out byte isNull);
-                if (type != 0)
-                    return isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type);
-            }
+            // SPI has already executed the statement and checked the row cap.
+            // Only copy the first row, even for multi-row RETURNING.
+            OID type = pldotnet_GetScalar(table, out nint value, out byte isNull);
+            if (type != 0)
+                return isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type);
 
-            return ReadTable(table, checked((int)processed)).Row(0)[0];
+            var first = ReadTable(table, 1).Row(0);
+            return first.IsEmpty ? null : first[0];
         }
         finally
         {

@@ -160,3 +160,25 @@ DO $$
     }
 $$ LANGUAGE plcsharp;
 ROLLBACK;
+
+-- ExecuteScalar copies one row. All database work, including errors and
+-- row-limit checks after that row, must still happen before it returns.
+BEGIN;
+CREATE TEMP TABLE scalar_dml (id int);
+DO $$
+    if (!Equals(Spi.ExecuteScalar("INSERT INTO scalar_dml SELECT generate_series(1,17) RETURNING 42"), 42)
+        || !Equals(Spi.ExecuteScalar("SELECT sum(id)::int FROM scalar_dml"), 153)
+        || !Equals(Spi.ExecuteScalar("SELECT -i, i::text FROM generate_series(1,17) i"), -1)
+        || Spi.ExecuteScalar("SELECT NULLIF(i,1) FROM generate_series(1,17) i") != DBNull.Value
+        || Spi.ExecuteScalar("SELECT FROM generate_series(1,17)") != null)
+        throw new Exception("first row or multi-row DML failed");
+    using var empty = new Npgsql.NpgsqlCommand("SELECT FROM generate_series(1,17); SELECT 42");
+    if (Spi.ExecuteScalar(empty) != null) throw new Exception("zero-column first result");
+    try
+    {
+        Spi.ExecuteScalar("SELECT 1 / (i - 3) FROM generate_series(1,3) i");
+        throw new Exception("ignored error after first row");
+    }
+    catch (PostgresException e) when (e.SqlState == "22012") { }
+$$ LANGUAGE plcsharp;
+ROLLBACK;

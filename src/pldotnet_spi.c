@@ -378,7 +378,7 @@ void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls) 
 /* One transition for the common positional scalar. A wider result still
  * takes the reader path so all columns undergo the usual type checks. */
 Oid pldotnet_GetScalar(SPITupleTable *table, Datum *value, bool *isnull) {
-    if (table->tupdesc->natts != 1 || table->numvals != 1) return InvalidOid;
+    if (table->tupdesc->natts != 1 || table->numvals == 0) return InvalidOid;
     heap_deform_tuple(table->vals[0], table->tupdesc, value, isnull);
     return TupleDescAttr(table->tupdesc, 0)->atttypid;
 }

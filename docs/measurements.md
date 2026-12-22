@@ -42,6 +42,12 @@ Both operations saved 544 bytes per call. Some rounds exceeded 280 ms and the co
 
 The reader now holds the first result directly. Only additional results need a list. A second .NET 11.0.0 ReadyToRun comparison used `38b5d2d` as A and this change as B, in order A, B, B, A, A, B on the same host. Each backend ran both reader workloads. Across 27 rounds per build, the command reader went from 1,032 to 984 managed bytes per call, and the positional reader from 488 to 440. Median batch times were 53.21 → 50.85 ms and 49.67 → 43.09 ms with PL/pgSQL controls of 38.15 → 38.40 and 38.47 → 38.23 ms. Individual C# batches ranged from 35 to 108 ms. Treat the 48-byte allocation saving as the reliable change.
 
+### First value of a multi-row statement
+
+[scalar-rows.sql](../tests/performance/scalar-rows.sql) measures a positional disconnected command with two integer parameters and checks a sum of 500,500 for each 1,000-call batch. It alternates a one-row control with 128 returned rows. Both builds still execute the complete statement and enforce the row cap. Only the first row needs to cross into managed code for `ExecuteScalar`.
+
+On the same local PG19.0 and .NET 11.0.0 ReadyToRun setup, `a16316f` and the change ran in order A, B, B, A, A, B with nine timed rounds per backend. At 128 rows, managed allocation dropped from 5,064 to 808 bytes per call. The one-row control stayed at 808. The 128-row timing median increased from 43.79 to 47.91 ms, with ranges of 38.90–92.27 and 29.26–129.53 ms. The one-row control also increased from 14.45 to 18.10 ms. This result supports an allocation saving only.
+
 ## UTF-8 span echo
 
 [The new opt-in mapping](deployment.md#utf-8-text-spans) and the regular string mapping ran in the same backend on the same table, with one warmup and nine checked rounds per backend. Three fresh local Ubuntu x64 PG19.0 backends used .NET 11.0.0 ReadyToRun. Each sample echoes 100,000 256-byte ASCII values and sums their lengths to 25,600,000. Run [scalars.sql](../tests/performance/scalars.sql) before [warm.sql](../tests/performance/warm.sql). Both workloads appear in candidate CI results. Older reference builds only have the string workload.
