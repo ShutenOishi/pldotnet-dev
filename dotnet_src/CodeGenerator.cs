@@ -40,6 +40,7 @@ namespace PlDotNET
         public string SimpleReturnType;
         public string[] DotnetTypes;
         public int BcsrOutputValues;
+        private readonly bool utf8;
 
         public string UserFunctionPrefix = "PlDotNET.UserSpace.UserFunction";
 
@@ -92,6 +93,21 @@ namespace PlDotNET
             this.SupportNullInput = supportNullInput;
             this.ComplexReturnType = this.GetReturnType(returnTypeId, false);
             this.SimpleReturnType = this.GetReturnType(returnTypeId, false);
+
+            // A span can only borrow PostgreSQL storage during this call.
+            // Keep nullable parameters, iterators and OUT modes on their normal path.
+            var body = funcBody.AsSpan().TrimStart();
+            int end = body.IndexOfAny('\r', '\n');
+            this.utf8 = end >= 0 && body[..end].TrimEnd().SequenceEqual("// plcsharp-utf8");
+            if (this.utf8)
+            {
+                if (supportNullInput || retset || is_trigger || paramModes.Any(IsResultColumn)
+                    || (OID)returnTypeId is OID.VOIDOID or OID.RECORDOID
+                    || !paramTypes.Contains((uint)OID.TEXTOID))
+                    throw new NotSupportedException("// plcsharp-utf8 requires a STRICT scalar function with a text input and no OUT arguments.");
+                if ((OID)returnTypeId == OID.TEXTOID)
+                    this.SimpleReturnType = "ReadOnlySpan<byte>";
+            }
 
             if (this.IsTrigger)
             {
@@ -479,6 +495,12 @@ namespace PlDotNET
                 byte paramMode = this.ParamModes[i];
                 if ((ProArgMode)paramMode is ProArgMode.In or ProArgMode.InOut)
                 {
+                    if (this.utf8 && (OID)this.ParamTypes[i] == OID.TEXTOID)
+                    {
+                        sb.AppendLine($"var argument_{i} = TextHandler.InputUtf8(arguments[{i}]);");
+                        continue;
+                    }
+
                     string handler = DatumConversion.GetTypeHandlerName(this.ParamTypes[i]);
                     string null_input = this.SupportNullInput ? $", isnull[{i - skips}]" : string.Empty;
 
@@ -601,6 +623,19 @@ namespace PlDotNET
             sb.AppendLine($"// Handling {this.NumOutputValues} output values");
             if (this.NumOutputValues == 0)
             {
+                if (this.utf8 && (OID)this.ReturnTypeId == OID.TEXTOID)
+                {
+                    // Span equality checks the address and length. Slices and
+                    // newly produced bytes still require validation and a copy.
+                    sb.Append("IntPtr resultDatum = ");
+                    for (int i = 0; i < this.ParamTypes.Length; ++i)
+                        if ((OID)this.ParamTypes[i] == OID.TEXTOID)
+                            sb.Append($"result == argument_{i} ? arguments[{i}] : ");
+                    sb.AppendLine("TextHandler.OutputUtf8(result);");
+                    sb.AppendLine($"OutputResult.SetDatumResult(resultDatum, false, output, 0, {this.ReturnTypeId});");
+                    return sb.ToString();
+                }
+
                 sb.AppendLine($"// Handling normal function return (no INOUT/OUT arguments)");
                 string output_handler = DatumConversion.ArrayTypes.ContainsKey((OID)this.ReturnTypeId) ? "OutputNullableArray" : "OutputNullableValue";
                 // An unchanged immutable string may reuse the original varlena,
@@ -716,7 +751,8 @@ namespace PlDotNET
 
         private string[] GetDotNetTypes()
         {
-            return this.ParamTypes.Select(t => DatumConversion.ArrayTypes.ContainsKey((OID)t) ? "Array" : DatumConversion.SupportedTypesStr[(OID)t]).ToArray();
+            return this.ParamTypes.Select(t => this.utf8 && (OID)t == OID.TEXTOID ? "ReadOnlySpan<byte>" :
+                DatumConversion.ArrayTypes.ContainsKey((OID)t) ? "Array" : DatumConversion.SupportedTypesStr[(OID)t]).ToArray();
         }
 
         private string GetComplexReturnType(bool retset)

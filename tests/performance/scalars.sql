@@ -7,3 +7,7 @@ $$;
 CREATE OR REPLACE FUNCTION bench_text(t text) RETURNS text STRICT LANGUAGE plcsharp AS $$
     return t;
 $$;
+CREATE OR REPLACE FUNCTION bench_text_utf8(t text) RETURNS text STRICT LANGUAGE plcsharp AS $$
+    // plcsharp-utf8
+    return t;
+$$;

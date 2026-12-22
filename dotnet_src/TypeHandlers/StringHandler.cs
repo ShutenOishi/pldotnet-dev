@@ -15,6 +15,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Unicode;
 using PlDotNET.Common;
 
 namespace PlDotNET.Handler
@@ -93,12 +94,17 @@ namespace PlDotNET.Handler
             if (value.Contains('\0'))
                 throw new ArgumentException("PostgreSQL text cannot contain NUL.");
             int length = Encoding.UTF8.GetByteCount(value);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(length, 0x3fffffff - 4);
-            IntPtr datum = pldotnet_AllocateText(length, out byte* bytes);
-            if (datum == 0) throw new OutOfMemoryException("Cannot allocate PostgreSQL text.");
+            IntPtr datum = AllocateText(length, out byte* bytes);
             if (Encoding.UTF8.GetBytes(value, new Span<byte>(bytes, length)) != length)
                 throw new InvalidOperationException("Unexpected UTF-8 length.");
             return datum;
+        }
+
+        protected static unsafe IntPtr AllocateText(int length, out byte* bytes)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(length, 0x3fffffff - 4);
+            IntPtr datum = pldotnet_AllocateText(length, out bytes);
+            return datum != 0 ? datum : throw new OutOfMemoryException("Cannot allocate PostgreSQL text.");
         }
     }
 
@@ -115,6 +121,25 @@ namespace PlDotNET.Handler
         {
             this.ElementOID = OID.TEXTOID;
             this.ArrayOID = OID.TEXTARRAYOID;
+        }
+
+        /// <summary>Borrow a non-null text argument for this scalar call only.</summary>
+        public static unsafe ReadOnlySpan<byte> InputUtf8(IntPtr datum)
+        {
+            int length = 0;
+            byte* bytes = null;
+            pldotnet_GetDatumTextAttributes(datum, ref length, ref bytes);
+            return new ReadOnlySpan<byte>(bytes, length);
+        }
+
+        /// <summary>Copy a validated UTF-8 result into PostgreSQL storage.</summary>
+        public static unsafe IntPtr OutputUtf8(ReadOnlySpan<byte> value)
+        {
+            if (value.Contains((byte)0) || !Utf8.IsValid(value))
+                throw new ArgumentException("PostgreSQL text requires valid UTF-8 without NUL.");
+            IntPtr datum = AllocateText(value.Length, out byte* bytes);
+            value.CopyTo(new Span<byte>(bytes, value.Length));
+            return datum;
         }
     }
 

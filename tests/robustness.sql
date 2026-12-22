@@ -244,3 +244,61 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+BEGIN;
+CREATE FUNCTION text_bytes(s text) RETURNS integer STRICT LANGUAGE plcsharp AS $$
+    // plcsharp-utf8
+    return s.Length;
+$$;
+CREATE FUNCTION text_slice(a text, b text, mode int) RETURNS text STRICT LANGUAGE plcsharp AS $$
+    // plcsharp-utf8
+    if (mode == 1) return b;
+    if (mode == 2) return a[1..];
+    if (mode == 3) return "世界"u8;
+    if (mode == 4) return "a\0b"u8;
+    return a;
+$$;
+CREATE TEMP TABLE utf8_input (s text);
+ALTER TABLE utf8_input ALTER COLUMN s SET STORAGE EXTERNAL;
+INSERT INTO utf8_input VALUES ('x' || repeat('世界🙂', 4000));
+DO $test$
+BEGIN
+    IF text_bytes('🙂π') IS DISTINCT FROM 6 OR text_bytes(NULL) IS NOT NULL
+       OR text_slice('a', '界', 1) IS DISTINCT FROM '界'
+       OR text_slice('x', '', 2) IS DISTINCT FROM ''
+       OR text_slice('', '', 3) IS DISTINCT FROM '世界'
+       OR EXISTS (SELECT FROM utf8_input WHERE text_slice(s,'',0) IS DISTINCT FROM s
+                  OR text_slice(s,'',2) IS DISTINCT FROM substr(s,2)) THEN
+        RAISE EXCEPTION 'UTF-8 span conversion failed';
+    END IF;
+    BEGIN
+        PERFORM text_slice('界', '', 2);
+        RAISE EXCEPTION 'accepted partial UTF-8 character';
+    EXCEPTION WHEN external_routine_exception THEN
+        IF SQLERRM NOT LIKE '%valid UTF-8%' THEN RAISE; END IF;
+    END;
+    BEGIN
+        PERFORM text_slice('', '', 4);
+        RAISE EXCEPTION 'accepted embedded NUL';
+    EXCEPTION WHEN external_routine_exception THEN
+        IF SQLERRM NOT LIKE '%without NUL%' THEN RAISE; END IF;
+    END;
+    BEGIN
+        CREATE FUNCTION bad_nullable(t text) RETURNS text LANGUAGE plcsharp AS $$
+            // plcsharp-utf8
+            return t;
+        $$;
+        RAISE EXCEPTION 'accepted nullable span';
+    EXCEPTION WHEN invalid_function_definition THEN NULL;
+    END;
+    BEGIN
+        CREATE FUNCTION bad_set(t text) RETURNS SETOF text STRICT LANGUAGE plcsharp AS $$
+            // plcsharp-utf8
+            yield return t;
+        $$;
+        RAISE EXCEPTION 'accepted iterator span';
+    EXCEPTION WHEN invalid_function_definition THEN NULL;
+    END;
+END
+$test$;
+ROLLBACK;

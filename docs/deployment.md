@@ -54,14 +54,30 @@ The extension also clears its kept plans when the effective role or security con
 
 Simple SELECT, INSERT, UPDATE and DELETE statements up to 8,192 bytes with at most 64 arguments are eligible. Leading comments, embedded semicolons, quoted string literals, dollar quotes, utility commands and recursive SPI during active plan execution take the one-shot path. This avoids capturing a literal such as `'now'::timestamp` at prepare time. Use positional parameters, qualify object names and keep `search_path` safe.
 
+## UTF-8 text spans
+
+Ordinary `text` arguments use C# strings. For byte-oriented work in a UTF-8 database, put `// plcsharp-utf8` alone on the first nonblank line of a `STRICT` inline scalar function. For example, strip an ASCII prefix without decoding the rest of the string.
+
+```sql
+CREATE FUNCTION untag(s text) RETURNS text STRICT LANGUAGE plcsharp AS $$
+    // plcsharp-utf8
+    return s.StartsWith("id:"u8) ? s[3..] : s;
+$$;
+SELECT untag('id:東京'), untag('other'), untag(NULL);
+```
+
+Every scalar `text` argument and the `text` return type become `ReadOnlySpan<byte>`. Indexes count bytes. Keep slices on character boundaries. An unchanged input reuses its original Datum. Other results are checked for valid UTF-8 and embedded NUL before copying into PostgreSQL memory. A default or empty span returns empty text. PostgreSQL handles NULL inputs through `STRICT`. Use the ordinary string mapping when the body needs to return SQL NULL for a text result.
+
+The function must have a text input. Other scalar mappings remain available, for example `RETURNS integer` with `return s.Length;` returns the byte count. The marker excludes OUT/INOUT, sets, records, triggers and void functions. The input span borrows PostgreSQL memory for this invocation only. Never mutate the buffer or retain a pointer. See the [conversion checks](../tests/robustness.sql) and [paired echo workload](measurements.md#utf-8-span-echo).
+
 ## Native and managed lifetimes
 
 The native module uses the PostgreSQL allocator. All sizes are bytes unless a row or element count is explicitly indicated. See [SPI memory management](https://www.postgresql.org/docs/19/spi-memory.html).
 
 | Object | Owner, lifetime and cleanup |
 | --- | --- |
-| Function metadata, arguments, trigger rows and null flags | PostgreSQL owns the call frame and catalog tuples. Up to eight inputs use stack slots in the native handler. Larger argument vectors use the current PostgreSQL memory context. Read-only spans borrow the slots only during the delegate. Copy strings and variable-length inputs immediately. Never retain a Datum pointer in a delegate, enumerator, static field or task. The native cache retains OIDs, catalog tuple identity and scalar metadata. |
-| Detoasted text, JSON, bytea, bit strings, arrays, ranges, records and geometry | Native getters expose borrowed pointers in the caller or tuple context. Read only the declared length. The managed handlers materialize managed values before returning. Managed arrays passed to native constructors live through that call only. For changed strings, the UTF-8 encoder writes directly into PostgreSQL storage. |
+| Function metadata, arguments, trigger rows and null flags | PostgreSQL owns the call frame and catalog tuples. Up to eight inputs use stack slots in the native handler. Larger argument vectors use the current PostgreSQL memory context. Read-only spans borrow the slots only during the delegate. Copy variable-length inputs before retaining any data beyond the call. Never retain a Datum pointer in a delegate, enumerator, static field or task. The native cache retains OIDs, catalog tuple identity and scalar metadata. |
+| Detoasted text, JSON, bytea, bit strings, arrays, ranges, records and geometry | Native getters expose borrowed pointers in the caller or tuple context. Read only the declared length. The managed handlers materialize managed values except for opt-in text spans. Managed arrays passed to native constructors live through that call only. For changed strings, the UTF-8 encoder writes directly into PostgreSQL storage. |
 | Outgoing Datums, records and trigger replacements | The native handler restores its caller's context after `SPI_connect_ext`. Constructors allocate by-reference outputs there. A scalar returning an unchanged text, varchar or bpchar input can return the original Datum within the same call. PostgreSQL owns the result after `SPI_finish` and releases storage on context reset. C# never frees PostgreSQL allocations. A scalar or single-column result uses a call-local slot. Wider results use zero-initialized arrays in the PostgreSQL context. Resizing a record discards the old slots. |
 | SPI parameters, intermediate values and tuple tables | Generated interop borrows parameter and result scratch spans for each native call. Up to 16 parameters or columns use stack scratch space. Larger queries fall back to managed arrays. Native parameter values belong to the current context. Single-value positional scalar results use stack slots and skip reader creation. The reader copies column names, OIDs, null flags and all rows, then frees the table with `SPI_freetuptable` in `finally`. No tuple table crosses an SPI boundary. Disposing the reader releases managed references. |
 | Failed statement and failed save | The C wrapper copies `ErrorData` into the parent context before clearing the error and rolling back. Field pointers are borrowed. Managed code copies them before `FreeErrorData`. A successful save releases its internal subtransaction. A failed save rolls it back. Both restore the parent memory context and resource owner. |

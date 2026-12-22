@@ -1,5 +1,16 @@
 # PL/C# measurements and engineering decisions
 
+## UTF-8 span echo
+
+[The new opt-in mapping](deployment.md#utf-8-text-spans) and the regular string mapping ran in the same backend on the same table, with one warmup and nine checked rounds per backend. Three fresh local Ubuntu x64 PG19.0 backends used .NET 11.0.0 ReadyToRun. Each sample echoes 100,000 256-byte ASCII values and sums their lengths to 25,600,000. Run [scalars.sql](../tests/performance/scalars.sql) before [warm.sql](../tests/performance/warm.sql). Both workloads appear in candidate CI results. Older reference builds only have the string workload.
+
+| Mapping | PL/C# median ms (range) | PL/pgSQL ms | SQL ms | Managed bytes/call |
+| --- | ---: | ---: | ---: | ---: |
+| String | 59.08 (52.12–206.68) | 53.33 | 14.77 | 536 |
+| UTF-8 span | 40.90 (38.85–136.54) | 52.08 | 14.20 | 0 |
+
+The 27-round ranges overlap on this shared machine. The allocation difference was consistent. Both paths reuse the input Datum. Slices and newly generated text still incur output work. This comparison measures a change in the function signature chosen by the author. Existing string functions retain their behavior.
+
 ## SPI plan hits after 118eb4a
 
 Local Ubuntu 24.04 x64, PG19.0 built with `-O1`, .NET 11.0.0 ReadyToRun. Both builds used the same server, a fresh backend per run and the two SPI cases from [warm.sql](../tests/performance/warm.sql). Each backend ran one warmup and nine timed rounds with rotating controls and verified sums. Order was A, A, B, B, A, B. A is `118eb4a`. B groups live settings by storage type and checks SQL eligibility only on a miss. Values are medians of 27 batches of 5,000 calls in ms. Timing is report-only.

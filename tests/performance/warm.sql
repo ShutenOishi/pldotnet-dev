@@ -73,6 +73,11 @@ INSERT INTO cases VALUES
     ARRAY['bench_reader(i % 10 + 1)', 'pl_reader(i % 10 + 1)',
           '(SELECT sum("Amount")::int FROM pg_temp.items WHERE "Amount" >= i % 10 + 1)']);
 
+-- The paired reference uses this driver with its own, older scalars.sql.
+INSERT INTO cases
+SELECT 'text_utf8', operations, expected, query, ARRAY['bench_text_utf8(t)', variants[2], variants[3]]
+FROM cases WHERE workload = 'text' AND to_regprocedure('bench_text_utf8(text)') IS NOT NULL;
+
 CREATE TEMP TABLE samples (workload text, implementation text, round int, operations int,
                            elapsed_ms numeric, bytes bigint, checksum bigint);
 DO $$

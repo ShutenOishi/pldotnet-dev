@@ -22,6 +22,8 @@ SELECT plus_one(41);
 
 The expected result is `42`. See [the SQL tests](tests/csharp) for nullable inputs, records, sets, array and range handling, anonymous blocks, procedures and triggers. The [type mappings](dotnet_src/TypeHandlers/Handler.cs) and [SPI examples](tests/csharp/testspi.sql) show which types and operations are implemented.
 
+For byte-oriented text functions, [opt into UTF-8 spans](docs/deployment.md#utf-8-text-spans) to avoid decoding the input into a managed string.
+
 ## Faster first calls
 
 For a pool, run `SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);` on each new physical connection. [Session preload and authenticated assembly caching](docs/warmup.md) are optional. Existing databases need the [0.11 catalog update](docs/windows-support.md#files-and-upgrade) for the SQL hook.
