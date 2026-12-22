@@ -26,6 +26,10 @@ The [positional overloads](windows-support.md#in-process-sql) accept typed tuple
 
 Both operations saved 544 bytes per call. Some rounds exceeded 280 ms and the count direction reversed in one backend. Use the allocation difference as the repeatable result. These timings do not establish a throughput gain or predict the effect on EF, which still uses the command adapter.
 
+### Single-result readers
+
+The reader now holds the first result directly. Only additional results need a list. A second .NET 11.0.0 ReadyToRun comparison used `38b5d2d` as A and this change as B, in order A, B, B, A, A, B on the same host. Each backend ran both reader workloads. Across 27 rounds per build, the command reader went from 1,032 to 984 managed bytes per call, and the positional reader from 488 to 440. Median batch times were 53.21 → 50.85 ms and 49.67 → 43.09 ms with PL/pgSQL controls of 38.15 → 38.40 and 38.47 → 38.23 ms. Individual C# batches ranged from 35 to 108 ms. Treat the 48-byte allocation saving as the reliable change.
+
 ## UTF-8 span echo
 
 [The new opt-in mapping](deployment.md#utf-8-text-spans) and the regular string mapping ran in the same backend on the same table, with one warmup and nine checked rounds per backend. Three fresh local Ubuntu x64 PG19.0 backends used .NET 11.0.0 ReadyToRun. Each sample echoes 100,000 256-byte ASCII values and sums their lengths to 25,600,000. Run [scalars.sql](../tests/performance/scalars.sql) before [warm.sql](../tests/performance/warm.sql). Both workloads appear in candidate CI results. Older reference builds only have the string workload.

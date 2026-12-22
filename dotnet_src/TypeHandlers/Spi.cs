@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Data;
 using System.Runtime.InteropServices;
 using Npgsql;
@@ -73,7 +72,9 @@ public static partial class Spi
         Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
         Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
         BindPositional(sql, parameters, types, values, nulls);
-        return new SpiDataReader([ExecuteStatement(sql, types, values, nulls)]);
+        var reader = new SpiDataReader();
+        reader.Add(ExecuteStatement(sql, types, values, nulls));
+        return reader;
     }
 
     /// <summary>Run one positional statement and return its first value, or null for no rows.</summary>
@@ -108,9 +109,9 @@ public static partial class Spi
     public static SpiDataReader ExecuteReader(NpgsqlCommand command)
     {
         Validate(command);
-        var results = new List<Result>(1);
-        Execute(command.CommandText, command.Parameters, results);
-        return new SpiDataReader(results);
+        var reader = new SpiDataReader();
+        Execute(command.CommandText, command.Parameters, reader);
+        return reader;
     }
 
     public static object? ExecuteScalar(NpgsqlCommand command)
@@ -177,7 +178,7 @@ public static partial class Spi
         }
     }
 
-    internal static void Execute(string sql, NpgsqlParameterCollection parameters, List<Result> results)
+    internal static void Execute(string sql, NpgsqlParameterCollection parameters, SpiDataReader reader)
     {
         int count = parameters.Count;
         Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
@@ -188,12 +189,12 @@ public static partial class Spi
         // A single positional command needs neither rewriting nor a SQL copy.
         if (SpiSql.CanExecuteDirectly(sql))
         {
-            results.Add(ExecuteStatement(sql, types, values, nulls));
+            reader.Add(ExecuteStatement(sql, types, values, nulls));
             return;
         }
 
         foreach (string statement in SpiSql.Statements(sql, parameters))
-            results.Add(ExecuteStatement(statement, types, values, nulls));
+            reader.Add(ExecuteStatement(statement, types, values, nulls));
     }
 
     private static Result ExecuteStatement(string sql, ReadOnlySpan<OID> types,

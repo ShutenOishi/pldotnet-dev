@@ -92,10 +92,10 @@ public sealed class SpiBatch
     public SpiDataReader ExecuteReader()
     {
         this.connection.CheckOpen();
-        var results = new List<Spi.Result>(BatchCommands.Count);
+        var reader = new SpiDataReader();
         foreach (var cmd in BatchCommands)
-            Spi.Execute(cmd.CommandText, cmd.Parameters, results);
-        return new SpiDataReader(results);
+            Spi.Execute(cmd.CommandText, cmd.Parameters, reader);
+        return reader;
     }
 }
 
@@ -179,28 +179,40 @@ public sealed class SpiCommand(string sql, SpiConnection? connection = null) : D
 
 public sealed class SpiDataReader : DbDataReader
 {
-    private readonly List<Spi.Result> results;
+    private Spi.Result? current;
+    private List<Spi.Result>? remaining;
+    private long affected;
     private int index;
     private int row = -1;
 
-    internal SpiDataReader(List<Spi.Result> results) => this.results = results;
+    internal SpiDataReader() { }
 
-    public override int FieldCount => this.index < this.results.Count ? this.Current.Names.Length : 0;
+    // Populate before returning the reader. Only multi-statement commands
+    // need a collection. Keep the total available after the last result.
+    internal void Add(Spi.Result result)
+    {
+        if (current == null) current = result;
+        else (remaining ??= []).Add(result);
+        affected = checked(affected + result.Affected);
+    }
 
-    public override int RecordsAffected => checked((int)this.results.Sum(r => r.Affected));
+    public override int FieldCount => current?.Names.Length ?? 0;
 
-    private Spi.Result Current => this.results[this.index];
+    public override int RecordsAffected => checked((int)affected);
+
+    private Spi.Result Current => current ?? throw new InvalidOperationException("No current SPI result.");
 
     public override object this[int ordinal] => this.GetValue(ordinal);
 
     public override object this[string name] => this.GetValue(this.GetOrdinal(name));
 
-    public override bool Read() => this.index < this.results.Count && ++this.row < this.Current.RowCount;
+    public override bool Read() => current != null && ++row < current.RowCount;
 
     public override bool NextResult()
     {
-        this.row = -1;
-        return ++this.index < this.results.Count;
+        row = -1;
+        current = remaining != null && index < remaining.Count ? remaining[index++] : null;
+        return current != null;
     }
 
     public override int GetOrdinal(string name)
@@ -243,14 +255,16 @@ public sealed class SpiDataReader : DbDataReader
     public override string GetString(int ordinal) => this.GetFieldValue<string>(ordinal);
 
     public override int Depth => 0;
-    public override bool HasRows => index < results.Count && Current.RowCount != 0;
+    public override bool HasRows => current is { RowCount: > 0 };
     private bool closed;
     public override bool IsClosed => closed;
 
     public override void Close()
     {
         closed = true;
-        results.Clear();
+        current = null;
+        remaining = null;
+        affected = 0;
     }
 
     public override int GetValues(object[] values)

@@ -302,3 +302,28 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+BEGIN;
+CREATE TEMP TABLE reader_counts (n int);
+DO $$
+    using var command = new NpgsqlCommand("INSERT INTO reader_counts VALUES (1),(2); " +
+        "SELECT sum(n)::int FROM reader_counts; UPDATE reader_counts SET n = 3");
+    using var rows = command.ExecuteReader();
+    if (rows.RecordsAffected != 4 || rows.HasRows || rows.Read()
+        || !rows.NextResult() || !rows.HasRows || !rows.Read() || rows.GetInt32(0) != 3
+        || !rows.NextResult() || rows.HasRows || rows.NextResult() || rows.NextResult()
+        || rows.FieldCount != 0 || rows.RecordsAffected != 4)
+        throw new Exception("multiple results or affected-row count");
+    using var single = Spi.ExecuteReader("SELECT 42");
+    if (!single.Read() || single.GetInt32(0) != 42 || single.NextResult() || single.Read())
+        throw new Exception("single result exhausted");
+    single.Close();
+    if (!single.IsClosed || single.HasRows || single.FieldCount != 0 || single.NextResult())
+        throw new Exception("closed reader");
+    using var conn = new SpiConnection();
+    conn.Open();
+    using var empty = conn.CreateBatch().ExecuteReader();
+    if (empty.HasRows || empty.Read() || empty.NextResult() || empty.RecordsAffected != 0)
+        throw new Exception("empty batch");
+$$ LANGUAGE plcsharp;
+ROLLBACK;
