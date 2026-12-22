@@ -16,9 +16,10 @@ import time
 import uuid
 
 
-def psql(*args):
+def psql(*args, options=""):
     return subprocess.check_output(
-        ["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", *args], encoding="utf-8", timeout=300
+        ["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", *args], encoding="utf-8", timeout=300,
+        env={**os.environ, "PGOPTIONS": (os.getenv("PGOPTIONS", "") + " " + options).strip()},
     ).strip()
 
 
@@ -98,6 +99,71 @@ def ef(installed):
             yield sample("ef_warm", kind, r, 500, values["warm500_ms"], values["warm_bytes"], values["sum"])
 
 
+def startup():
+    """Time a single SQL invocation in a fresh backend, plus any work moved earlier."""
+    warmup = psql("-c", """SELECT to_regprocedure(
+        'pldotnet.plcsharp_warmup(regprocedure[])') IS NOT NULL""") == "t"
+    cache = warmup and bool(os.getenv("PLDOTNET_CACHE_KEY"))
+    enable_cache = "-c pldotnet.assembly_cache=on"
+    setup = """CREATE TEMP TABLE items ("Id" integer PRIMARY KEY, "Amount" integer);
+               INSERT INTO items SELECT i,i FROM generate_series(1,10) i"""
+    # CREATE and cache population happen in other backends. The baseline
+    # uses the same fixture DLL, with no dependency on the warmup API.
+    psql("-c", """CREATE FUNCTION bench_first(i int) RETURNS int STRICT LANGUAGE plcsharp
+                  AS 'EfBench.dll:Bench.Run!First'""")
+    if cache:
+        psql("-c", "SET pldotnet.assembly_cache=on", "-c", setup,
+             "-c", "SELECT bench_scalar(41), bench_first(1)")
+
+    def timed(expression):
+        return f"""WITH result AS MATERIALIZED (SELECT {expression} AS v)
+                   SELECT v, extract(epoch FROM clock_timestamp() - statement_timestamp()) * 1000
+                   FROM result"""
+
+    def prepare(signature):
+        return f"pldotnet.plcsharp_warmup(ARRAY['public.{signature}'::regprocedure])"
+
+    # (label, SQL to run before the measured call, expected result, PGOPTIONS)
+    scalar = []
+    first = [("r2r", None, None, "")]
+    if warmup:
+        scalar += [("sql", prepare("bench_scalar(int)"), "1", ""),
+                   ("session", None, None, "-c session_preload_libraries=pldotnet "
+                    "-c pldotnet.warmup=public.bench_scalar(int)")]
+        first += [("sql", prepare("bench_first(int)"), "1", ""),
+                  ("model", "bench_first(0)", "0", ""),
+                  ("query", "bench_first(2)", "9", "")]
+    if cache:
+        scalar.append(("cache", None, None, enable_cache))
+        first.append(("cache", None, None, enable_cache))
+    for workload, cases, call, expected in [
+            ("scalar_start", scalar, "bench_scalar(41)", "42"),
+            ("ef_start", first, "bench_first(1)", "10")]:
+        for r in range(1, 4):
+            for label, before, check, options in cases if r % 2 else reversed(cases):
+                args = []
+                if workload == "ef_start":
+                    args += ["-c", setup]
+                if before:
+                    args += ["-c", timed(before)]
+                if label == "session":
+                    # Includes authentication and the client round trip to
+                    # issue the first statement, unlike timed SQL warmup.
+                    args += ["-c", """SELECT 1, extract(epoch FROM statement_timestamp() - backend_start) * 1000
+                                      FROM pg_stat_activity WHERE pid = pg_backend_pid()"""]
+                    check = "1"
+                rows = psql(*args, "-c", timed(call), options=options).splitlines()
+                if check:
+                    value, elapsed = rows.pop(0).split("|")
+                    if value != check:
+                        raise ValueError(f"{workload} {label} setup returned {value}")
+                    yield sample(workload + "_setup", label, r, 1, elapsed, None, value)
+                value, elapsed = rows.pop().split("|")
+                if value != expected or rows:
+                    raise ValueError(f"{workload} {label} returned {value}")
+                yield sample(workload, label, r, 1, elapsed, None, value)
+
+
 def summarize(samples):
     groups = defaultdict(list)
     for row in samples:
@@ -157,6 +223,7 @@ def main():
         output = psql("-f", "tests/performance/warm.sql")
         samples.extend(sample(*line.split("|")) for line in output.splitlines())
         samples.extend(ef(installed))
+        samples.extend(startup())
     finally:
         del os.environ["PGDATABASE"]
         psql("-d", "postgres", "-c", "DROP DATABASE pldotnet_bench")

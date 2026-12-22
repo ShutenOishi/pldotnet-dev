@@ -30,6 +30,16 @@ public static class Run
     private static readonly Func<Store, int, int> Count =
         EF.CompileQuery((Store db, int min) => db.Set<Item>().Count(i => i.Amount >= min));
 
+    // A pool hook can explicitly build the same context model or prime the
+    // same parameterized query. Each invocation constructs a fresh context.
+    public static int First(int minimum)
+    {
+        using var db = new Store(SpiDb.Options<Store>());
+        if (minimum != 0) return Count(db, minimum);
+        _ = db.Model;
+        return 0;
+    }
+
     public static string Measure(bool compiled)
     {
         long start = Stopwatch.GetTimestamp();
