@@ -21,6 +21,7 @@
 #include <lib/stringinfo.h>
 #include <utils/acl.h>
 #include <utils/resowner.h>
+#include <utils/tuplestore.h>
 
 #define ASSERT(x)                                                        \
     if (!(x)) {                                                          \
@@ -681,6 +682,62 @@ static int invoke_with_arguments(FunctionCallInfo fcinfo,
     return retval;
 }
 
+/* FROM already consumes the whole SRF. Let PostgreSQL's tuplestore handle
+ * work_mem and spilling, with a short-lived allocation context per batch.
+ * SELECT-list calls stay value-per-call, including early LIMIT and cleanup. */
+typedef struct ScalarBatch {
+    Datum *values;
+    bool *nulls;
+    int capacity;
+    int used;
+} ScalarBatch;
+
+static Datum materialize_scalar(FunctionCallInfo fcinfo,
+                                const pldotnet_UserFunctionDeclaration *decl,
+                                pldotnet_Result *output) {
+    ReturnSetInfo *rs = (ReturnSetInfo *)fcinfo->resultinfo;
+    MemoryContext caller = CurrentMemoryContext;
+    MemoryContext iterator, scratch;
+    cb_data *cb;
+    Datum values[256];
+    bool nulls[lengthof(values)];
+    ScalarBatch batch = {values, nulls, lengthof(values), 0};
+    int status;
+
+    InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+    iterator = AllocSetContextCreate(caller, "PL/C# iterator", ALLOCSET_SMALL_SIZES);
+    MemoryContextSwitchTo(iterator);
+    cb = palloc0(sizeof(*cb));
+    cb->cb_record.arg = cb;
+    cb->cb_record.func = srf_MemoryContextCallback;
+    cb->functionId = decl->func_oid;
+    cb->call_id = ++global_srf_id;
+    MemoryContextRegisterResetCallback(iterator, &cb->cb_record);
+    status = invoke_with_arguments(fcinfo, decl, cb->call_id, CALL_SRF_FIRST, output);
+    if (status != RETURN_SRF_NEXT)
+        elog(ERROR, "pldotnet: cannot initialize scalar SRF");
+
+    scratch = AllocSetContextCreate(iterator, "PL/C# batch", ALLOCSET_SMALL_SIZES);
+    MemoryContextSwitchTo(scratch);
+    do {
+        batch.used = 0;
+        status = run_user_function(decl->func_oid, cb->call_id, CALL_SRF_BATCH,
+                                   NULL, 0, NULL, &batch);
+        pldotnet_CheckManagedResult(status);
+        if ((status != RETURN_SRF_NEXT && status != RETURN_SRF_DONE) ||
+            batch.used < 0 || batch.used > (int)lengthof(values) ||
+            (batch.used == 0 && status == RETURN_SRF_NEXT))
+            elog(ERROR, "pldotnet: invalid scalar SRF batch");
+        for (int i = 0; i < batch.used; ++i)
+            tuplestore_putvalues(rs->setResult, rs->setDesc, &values[i], &nulls[i]);
+        MemoryContextReset(scratch);
+    } while (status == RETURN_SRF_NEXT);
+
+    MemoryContextSwitchTo(caller);
+    MemoryContextDelete(iterator);
+    PG_RETURN_NULL();
+}
+
 static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                                                 bool is_inline) {
     HeapTuple proc;
@@ -771,6 +828,14 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     if (retset) {
         // This function returns a set, so give it special handling here.
         FuncCallContext *funcctx;
+        ReturnSetInfo *rs = (ReturnSetInfo *)fcinfo->resultinfo;
+
+        if (!rettuple && resultTypeId != VOIDOID && decl.num_output_values == 0 &&
+            rs && IsA(rs, ReturnSetInfo) && (rs->allowedModes & SFRM_Materialize) &&
+            (rs->allowedModes & SFRM_Materialize_Preferred) && rs->expectedDesc &&
+            rs->expectedDesc->natts == 1 &&
+            TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId)
+            return materialize_scalar(fcinfo, &decl, output);
 
         // The first time we're called, we need to perform setup here and in
         // dotnet

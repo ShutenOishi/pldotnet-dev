@@ -18,6 +18,8 @@ using PlDotNET.Common;
 
 namespace PlDotNET.Handler
 {
+    // On both supported x64 targets PostgreSQL passes signed integers by
+    // value in the Datum slot. Keep the public native imports for callers.
     /// <summary>
     /// A type handler for the PostgreSQL smallint data type.
     /// </summary>
@@ -50,13 +52,13 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override short InputValue(IntPtr datum)
         {
-            return pldotnet_GetInt16(datum);
+            return unchecked((short)datum);
         }
 
         /// <inheritdoc />
         public override IntPtr OutputValue(short value)
         {
-            return pldotnet_CreateDatumInt16(value);
+            return (nint)value;
         }
     }
 
@@ -92,13 +94,13 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override int InputValue(IntPtr datum)
         {
-            return pldotnet_GetInt32(datum);
+            return unchecked((int)datum);
         }
 
         /// <inheritdoc />
         public override IntPtr OutputValue(int value)
         {
-            return pldotnet_CreateDatumInt32(value);
+            return (nint)value;
         }
     }
 
@@ -134,13 +136,13 @@ namespace PlDotNET.Handler
         /// <inheritdoc />
         public override long InputValue(IntPtr datum)
         {
-            return pldotnet_GetInt64(datum);
+            return unchecked((long)datum);
         }
 
         /// <inheritdoc />
         public override IntPtr OutputValue(long value)
         {
-            return pldotnet_CreateDatumInt64(value);
+            return (nint)value;
         }
     }
 }

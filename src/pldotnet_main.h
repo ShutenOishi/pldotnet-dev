@@ -68,7 +68,8 @@ typedef enum {
     CALL_SRF_FIRST = 2,    // First call to an SRF; create and cache
     CALL_SRF_NEXT = 3,     // Next call to an SRF
     CALL_SRF_CLEANUP = 4,  // SRF is done; you may remove it from the cache
-    CALL_TRIGGER = 5       // Called as a trigger
+    CALL_TRIGGER = 5,      // Called as a trigger
+    CALL_SRF_BATCH = 6     // Fill a native scalar batch for a tuplestore
 } CallType;
 
 typedef enum {

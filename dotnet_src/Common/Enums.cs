@@ -50,6 +50,8 @@ namespace PlDotNET.Common
         /// </summary>
         [System.ComponentModel.Description("CALL_TRIGGER")]
         Trigger = 5,
+
+        SrfBatch = 6,
     }
 
     /// <summary>
