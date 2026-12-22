@@ -144,7 +144,7 @@ $test$;
 -- Exercise both sides of the SPI scratch-buffer limit, typed NULLs and
 -- column names after another command has used the same backend.
 DO $$
-    foreach (int width in new[] { 1, 16, 17 })
+    foreach (int width in new[] { 1, 16, 17, 64, 65 })
     {
         string columns = string.Join(", ", Enumerable.Range(1, width).Select(i => "$" + i + " AS c" + i));
         using var cmd = new Npgsql.NpgsqlCommand("SELECT " + columns);
@@ -168,6 +168,33 @@ DO $$
         try { invalid.ExecuteScalar(); throw new Exception("invalid SQL accepted"); }
         catch (ArgumentException) { }
     }
+$$ LANGUAGE plcsharp;
+
+SET LOCAL pldotnet.max_spi_rows = 513;
+DO $$
+    using var command = new NpgsqlCommand(
+        "SELECT i, CASE WHEN i % 2 = 0 THEN -i END, i::text FROM generate_series(1,513) i");
+    using var reader = command.ExecuteReader();
+    using var empty = new NpgsqlCommand("SELECT FROM generate_series(1,2)");
+    using var zero = empty.ExecuteReader();
+    if (zero.FieldCount != 0 || !zero.HasRows || !zero.Read() || !zero.Read() || zero.Read())
+        throw new Exception("zero-column row count");
+    object[] pair = new object[2];
+    for (int i = 1; i <= 513; ++i)
+    {
+        if (!reader.Read() || reader.GetValues(pair) != 2 || (int)pair[0] != i
+            || !Equals(pair[1], i % 2 == 0 ? (object)(-i) : DBNull.Value)
+            || reader.GetString(2) != i.ToString()) throw new Exception("buffered row " + i);
+        if (i == 2)
+        {
+            foreach (int col in new[] { -1, 3 })
+            {
+                try { reader.GetValue(col); throw new Exception("read across row boundary"); }
+                catch (IndexOutOfRangeException) { }
+            }
+        }
+    }
+    if (reader.Read() || !Equals(command.ExecuteScalar(), 1)) throw new Exception("scalar fallback");
 $$ LANGUAGE plcsharp;
 
 CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$

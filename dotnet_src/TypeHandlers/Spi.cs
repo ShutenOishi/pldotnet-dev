@@ -94,15 +94,14 @@ public static partial class Spi
         try
         {
             if (processed == 0) return null;
-            if (processed != 1 || pldotnet_GetTableColumnNumber(table) != 1)
-                return ReadTable(table, checked((int)processed)).Rows[0][0];
+            if (processed == 1)
+            {
+                OID type = pldotnet_GetScalar(table, out nint value, out byte isNull);
+                if (type != 0)
+                    return isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type);
+            }
 
-            Span<OID> type = stackalloc OID[1];
-            Span<nint> value = stackalloc nint[1];
-            Span<byte> isNull = stackalloc byte[1];
-            pldotnet_GetColProps(table, type, value);
-            pldotnet_GetRow(table, 0, value, isNull);
-            return isNull[0] != 0 ? DBNull.Value : DatumConversion.InputValue(value[0], type[0]);
+            return ReadTable(table, checked((int)processed)).Row(0)[0];
         }
         finally
         {
@@ -156,7 +155,7 @@ public static partial class Spi
             out ulong processed, out nint error);
         ThrowIfError(error);
         if (table == 0)
-            return new Result([], [], [], checked((long)processed));
+            return new Result([], [], [], 0, checked((long)processed));
 
         try
         {
@@ -200,30 +199,39 @@ public static partial class Spi
     private static Result ReadTable(IntPtr table, int count)
     {
         int columns = pldotnet_GetTableColumnNumber(table);
-        Span<nint> pointers = columns <= StackSlots ? stackalloc nint[columns] : new nint[columns];
-        Span<byte> nulls = columns <= StackSlots ? stackalloc byte[columns] : new byte[columns];
+        // Bound native scratch space by cells, even for very wide readers.
+        // A zero-column SELECT FROM still has a row count.
+        const int batchSlots = 64;
+        int batchSize = Math.Clamp(count, 1, Math.Max(1, batchSlots / Math.Max(1, columns)));
+        int slots = columns * batchSize;
+        Span<nint> pointers = slots <= batchSlots ? stackalloc nint[slots] : new nint[slots];
+        Span<byte> nulls = slots <= batchSlots ? stackalloc byte[slots] : new byte[slots];
         var types = new OID[columns];
         var names = new string[columns];
-        var rows = new object[count][];
+        var cells = new object[checked(count * columns)];
         pldotnet_GetColProps(table, types, pointers);
         for (int col = 0; col < columns; col++)
             names[col] = Marshal.PtrToStringUTF8(pointers[col])!;
 
-        // The names are now owned by the reader. Reuse the borrowed slots for Datums.
-        for (int row = 0; row < count; row++)
+        // Reuse the name slots for borrowed Datums. Copy into a single
+        // row-major buffer so a short row needs no separate object array.
+        int dest = 0;
+        for (int row = 0; row < count && columns != 0; row += batchSize)
         {
-            if ((row & 255) == 0) ThrowIfCancellationRequested();
-            pldotnet_GetRow(table, row, pointers, nulls);
-            rows[row] = new object[columns];
-            for (int col = 0; col < columns; col++)
+            if ((row & 255) < batchSize) ThrowIfCancellationRequested();
+            int rows = Math.Min(batchSize, count - row);
+            pldotnet_GetRows(table, row, rows, pointers, nulls);
+            int src = 0;
+            for (int i = 0; i < rows; i++)
             {
-                rows[row][col] = nulls[col] != 0
-                    ? DBNull.Value
-                    : DatumConversion.InputValue(pointers[col], types[col]);
+                for (int col = 0; col < columns; col++, src++)
+                    cells[dest++] = nulls[src] != 0
+                        ? DBNull.Value
+                        : DatumConversion.InputValue(pointers[src], types[col]);
             }
         }
 
-        return new Result(names, types, rows, 0);
+        return new Result(names, types, cells, count, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -275,18 +283,27 @@ public static partial class Spi
     private static partial void pldotnet_GetColProps(nint table, Span<OID> types, Span<nint> names);
 
     [LibraryImport("pldotnet")]
-    private static partial void pldotnet_GetRow(nint table, int row, Span<nint> values, Span<byte> nulls);
+    private static partial OID pldotnet_GetScalar(nint table, out nint value, out byte isNull);
+
+    [LibraryImport("pldotnet")]
+    private static partial void pldotnet_GetRows(nint table, int first, int count, Span<nint> values, Span<byte> nulls);
 
     [DllImport("pldotnet")]
     private static extern void pldotnet_FreeTable(IntPtr table);
 
-    internal sealed class Result(string[] names, OID[] types, object[][] rows, long affected)
+    internal sealed class Result(string[] names, OID[] types, object[] cells, int rowCount, long affected)
     {
         public string[] Names { get; } = names;
 
         public OID[] Types { get; } = types;
 
-        public object[][] Rows { get; } = rows;
+        public int RowCount { get; } = rowCount;
+
+        public ReadOnlySpan<object> Row(int row)
+        {
+            if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
+            return cells.AsSpan(row * Types.Length, Types.Length);
+        }
 
         public long Affected { get; } = affected;
     }

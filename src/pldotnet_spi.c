@@ -366,6 +366,24 @@ void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls) 
     heap_deform_tuple(table->vals[row], table->tupdesc, values, nulls);
 }
 
+/* One transition for the common positional scalar. A wider result still
+ * takes the reader path so all columns undergo the usual type checks. */
+Oid pldotnet_GetScalar(SPITupleTable *table, Datum *value, bool *isnull) {
+    if (table->tupdesc->natts != 1 || table->numvals != 1) return InvalidOid;
+    heap_deform_tuple(table->vals[0], table->tupdesc, value, isnull);
+    return TupleDescAttr(table->tupdesc, 0)->atttypid;
+}
+
+void pldotnet_GetRows(SPITupleTable *table, int first, int count, Datum *values, bool *nulls) {
+    TupleDesc desc = table->tupdesc;
+
+    for (int i = 0; i < count; ++i) {
+        heap_deform_tuple(table->vals[first + i], desc, values, nulls);
+        values += desc->natts;
+        nulls += desc->natts;
+    }
+}
+
 void pldotnet_FreeTable(SPITupleTable *table) { SPI_freetuptable(table); }
 
 /* One extra nesting level around a whole EF SaveChanges. Keep the token

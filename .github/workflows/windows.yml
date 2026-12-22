@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Also build and measure the d062446 benchmark revision on the same runner
+        description: Also build and measure the 118eb4a benchmark revision on the same runner
         type: boolean
         default: false
 
@@ -55,7 +55,7 @@ jobs:
         if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
         uses: actions/checkout@v7
         with:
-          ref: d062446057f74a97b3b9c4b425c810a2954ae4a2
+          ref: 118eb4ad9b5bc4b98c293e650bf72880566e7803
           path: reference
           persist-credentials: false
       - name: Measure the reference on this runner
@@ -67,6 +67,7 @@ jobs:
           Copy-Item -Recurse reference $base
           # Both engines use the same driver, including Windows file lock handling.
           Copy-Item scripts/benchmark.py "$base/scripts/benchmark.py" -Force
+          Copy-Item tests/performance/warm.sql "$base/tests/performance/warm.sql" -Force
           Copy-Item tests/efbench/Bench.cs "$base/tests/efbench/Bench.cs" -Force
           $env:GITHUB_SHA = git -C reference rev-parse HEAD
           $summary = $env:GITHUB_STEP_SUMMARY

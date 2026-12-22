@@ -195,7 +195,7 @@ public sealed class SpiDataReader : DbDataReader
 
     public override object this[string name] => this.GetValue(this.GetOrdinal(name));
 
-    public override bool Read() => this.index < this.results.Count && ++this.row < this.Current.Rows.Length;
+    public override bool Read() => this.index < this.results.Count && ++this.row < this.Current.RowCount;
 
     public override bool NextResult()
     {
@@ -218,7 +218,7 @@ public sealed class SpiDataReader : DbDataReader
 
     public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(this.Current.Types[ordinal]);
 
-    public override object GetValue(int ordinal) => this.Current.Rows[this.row][ordinal];
+    public override object GetValue(int ordinal) => this.Current.Row(this.row)[ordinal];
 
     public override bool IsDBNull(int ordinal) => this.GetValue(ordinal) is DBNull;
 
@@ -243,7 +243,7 @@ public sealed class SpiDataReader : DbDataReader
     public override string GetString(int ordinal) => this.GetFieldValue<string>(ordinal);
 
     public override int Depth => 0;
-    public override bool HasRows => index < results.Count && Current.Rows.Length != 0;
+    public override bool HasRows => index < results.Count && Current.RowCount != 0;
     private bool closed;
     public override bool IsClosed => closed;
 
@@ -256,7 +256,7 @@ public sealed class SpiDataReader : DbDataReader
     public override int GetValues(object[] values)
     {
         int count = Math.Min(FieldCount, values.Length);
-        Array.Copy(Current.Rows[row], values, count);
+        Current.Row(row)[..count].CopyTo(values);
         return count;
     }
 
