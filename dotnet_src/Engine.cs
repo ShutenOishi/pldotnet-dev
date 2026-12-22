@@ -63,7 +63,10 @@ namespace PlDotNET
         private static readonly Regex AssemblySpec = new (
             @"^([^\r\n]+\.dll):([\w.]+)!(\w+)$", RegexOptions.CultureInvariant);
 
-        private static readonly Lazy<PortableExecutableReference[]> CompilerReferences = new (CreateCompilerReferences);
+        internal static readonly Lazy<string[]> ReferencePaths = new(CreateReferencePaths);
+
+        private static readonly Lazy<PortableExecutableReference[]> CompilerReferences =
+            new(() => ReferencePaths.Value.Select(p => MetadataReference.CreateFromFile(p)).ToArray());
 
         public delegate int DelInitialize(IntPtr path);
 
@@ -102,7 +105,7 @@ namespace PlDotNET
             byte* paramModes,
             int num_output_values,
             IntPtr body,
-            [MarshalAs(UnmanagedType.I1)] bool supportNullInput);
+            [MarshalAs(UnmanagedType.I1)] bool supportNullInput, IntPtr cacheRoot);
 
         public delegate int DelPrepareHandler(uint id, [MarshalAs(UnmanagedType.I1)] bool trigger);
 
@@ -148,17 +151,10 @@ namespace PlDotNET
 
         public delegate void DelUnloadAssemblies(uint functionId);
 
-        private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
-        private static readonly CSharpCompilationOptions CompilationOptions =
-            new(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release, allowUnsafe: true);
-
-        private static Assembly Compile(uint id, string function, string handler, bool fromDll, AssemblyLoadContext context)
+        private static Assembly Compile(uint id, string function, string handler, bool fromDll,
+            AssemblyLoadContext context, IntPtr cacheRoot)
         {
-            // Parse each tree once. Inline functions and their handlers share
-            // one compilation, metadata reference set and collectible assembly.
-            var compilation = CSharpCompilation.Create($"UserHandler_{id}",
-                [CSharpSyntaxTree.ParseText(handler, ParseOptions, "handler.cs")],
-                CompilerReferences.Value, CompilationOptions);
+            byte[]? dll = null;
             if (fromDll)
             {
                 string name = function[..function.LastIndexOf(':')];
@@ -167,18 +163,38 @@ namespace PlDotNET
                 string file = Path.Combine(AssemblyDirectory, "assemblies", name);
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new ArgumentException("Assembly links are not supported.");
-                using var stream = File.OpenRead(file);
-                context.LoadFromStream(stream);
-                stream.Position = 0;
-                // Roslyn takes ownership of the stream.
-                compilation = compilation.AddReferences(MetadataReference.CreateFromStream(stream));
+                dll = File.ReadAllBytes(file);
+                context.LoadFromStream(new MemoryStream(dll, writable: false));
+            }
+
+            var cache = AssemblyCache.Open(cacheRoot, id, function, handler, dll);
+            using var cached = cache?.Read();
+            if (cached != null) return context.LoadFromStream(cached);
+
+            using var image = Emit(id, function, handler, dll);
+            cache?.Write(image);
+            return context.LoadFromStream(image);
+        }
+
+        private static MemoryStream Emit(uint id, string function, string handler, byte[]? dll)
+        {
+            // Keep parsing, metadata references and Roslyn emit off the hit path.
+            var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
+            var compilationOptions = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Release, allowUnsafe: true);
+            var compilation = CSharpCompilation.Create($"UserHandler_{id}",
+                [CSharpSyntaxTree.ParseText(handler, parseOptions, "handler.cs")],
+                CompilerReferences.Value, compilationOptions);
+            if (dll != null)
+            {
+                compilation = compilation.AddReferences(MetadataReference.CreateFromStream(new MemoryStream(dll)));
             }
             else
             {
-                compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(function, ParseOptions, "function.cs"));
+                compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(function, parseOptions, "function.cs"));
             }
 
-            using var image = new MemoryStream();
+            var image = new MemoryStream();
             var result = compilation.Emit(image);
             if (!result.Success)
             {
@@ -187,7 +203,7 @@ namespace PlDotNET
             }
 
             image.Position = 0;
-            return context.LoadFromStream(image);
+            return image;
         }
 
         /// <summary>
@@ -211,7 +227,7 @@ namespace PlDotNET
                 byte* paramModes,
                 int num_output_values,
                 IntPtr body,
-                [MarshalAs(UnmanagedType.I1)] bool supportNullInput)
+                [MarshalAs(UnmanagedType.I1)] bool supportNullInput, IntPtr cacheRoot)
         {
             try
             {
@@ -226,7 +242,7 @@ namespace PlDotNET
                     paramModes,
                     num_output_values,
                     body,
-                    supportNullInput);
+                    supportNullInput, cacheRoot);
             }
             catch (Exception e)
             {
@@ -416,7 +432,7 @@ namespace PlDotNET
         }
 
         // These immutable references are shared by all functions in a backend.
-        private static PortableExecutableReference[] CreateCompilerReferences()
+        private static string[] CreateReferencePaths()
         {
             var trustedAssembliesPathsArray = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
             List<string> trustedAssembliesPaths = new ();
@@ -471,7 +487,6 @@ namespace PlDotNET
             return trustedAssembliesPaths
                 .Where(p => neededAssemblies.Contains(Path.GetFileNameWithoutExtension(p)) || efAssemblies.Contains(Path.GetFileNameWithoutExtension(p)))
                 .Distinct()
-                .Select(p => MetadataReference.CreateFromFile(p))
                 .ToArray();
         }
 
@@ -486,7 +501,7 @@ namespace PlDotNET
                 byte* paramModes,
                 int num_output_values,
                 IntPtr body,
-                bool supportNullInput)
+                bool supportNullInput, IntPtr cacheRoot)
         {
             // User function Data
             string funcName = Marshal.PtrToStringUTF8(name)!;
@@ -576,7 +591,7 @@ namespace PlDotNET
                 AssemblyLoadContext.GetLoadContext(typeof(Engine).Assembly)!.LoadFromAssemblyName(dependency);
             try
             {
-                Assembly userHandlerAssembly = Compile(functionId, userFunctionCode, userHandlerCode, useUserAssembly, userAlc);
+                Assembly userHandlerAssembly = Compile(functionId, userFunctionCode, userHandlerCode, useUserAssembly, userAlc, cacheRoot);
                 if (is_trigger)
                 {
                     // Create the CachedTFunction to keep the function information

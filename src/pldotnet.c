@@ -19,6 +19,7 @@
 
 int pldotnet_max_cached_functions;
 static char *warmup;
+bool pldotnet_assembly_cache;
 
 PG_MODULE_MAGIC;
 
@@ -32,6 +33,9 @@ void _PG_init(void) {
         "Maximum distinct compiled function OIDs in a backend.", NULL,
         &pldotnet_max_cached_functions, 1024, 1, 100000, PGC_SUSET, 0, NULL, NULL, NULL);
 
+    DefineCustomBoolVariable("pldotnet.assembly_cache",
+        "Reuse authenticated Roslyn output across backends.", NULL,
+        &pldotnet_assembly_cache, false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomStringVariable("pldotnet.warmup",
         "Semicolon-separated function signatures to prepare during session preload.",
         NULL, &warmup, "", PGC_SUSET, 0, NULL, NULL, NULL);

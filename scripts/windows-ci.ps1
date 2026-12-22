@@ -73,6 +73,7 @@ function Test-Extension {
     try {
         # No pipeline here. A long-lived child on Windows can inherit the
         # pipe handles and keep PowerShell waiting after pg_ctl has exited.
+        $env:PLDOTNET_CACHE_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
         $start = [Diagnostics.ProcessStartInfo]::new("$bin\pg_ctl.exe")
         $start.UseShellExecute = $false
         foreach ($item in @('-D', $data, '-l', $serverLog, '-o',
@@ -92,6 +93,7 @@ function Test-Extension {
         $env:PGUSER = 'postgres'
         $env:PGDATABASE = 'postgres'
         Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime, '--xunit')
+        Invoke-Logged 'cache' 'python.exe' @('scripts/test-cache.py', $data)
         Invoke-Logged 'benchmarks' 'python.exe' @('scripts/benchmark.py', "$pg\lib\pldotnet-managed", $Runtime)
     }
     finally {

@@ -157,7 +157,7 @@ static bool pldotnet_GetSourceCode(
  * @return false if the process failed.
  */
 static bool pldotnet_CompileUserFunction(
-    pldotnet_UserFunctionDeclaration *declaration);
+    pldotnet_UserFunctionDeclaration *declaration, bool is_inline);
 
 /**
  * @brief Returns the function body as a char*.
@@ -933,7 +933,7 @@ static bool pldotnet_BuildFunctionDecl(
         return false;
     }
 
-    if (!pldotnet_CompileUserFunction(function_decl))
+    if (!pldotnet_CompileUserFunction(function_decl, is_inline))
         ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
                         errmsg("could not compile PL/C# function \"%s\"",
                                NameStr(function_decl->func_name))));
@@ -1024,7 +1024,7 @@ static inline void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc) {
 }
 
 static bool pldotnet_CompileUserFunction(
-    pldotnet_UserFunctionDeclaration *declaration) {
+    pldotnet_UserFunctionDeclaration *declaration, bool is_inline) {
     // Our C# code understands "num_output_values == 0"
     int num_output_values = (int)declaration->num_output_values;
     int should_be_zero;
@@ -1035,7 +1035,8 @@ static bool pldotnet_CompileUserFunction(
         declaration->is_trigger, (void *)declaration->func_param_names,
         (Oid *)declaration->func_param_types,
         (char *)declaration->func_param_modes, num_output_values,
-        (void *)declaration->func_body, declaration->support_null_input);
+        (void *)declaration->func_body, declaration->support_null_input,
+        pldotnet_assembly_cache && !is_inline ? pldotnet_HostString(DataDir) : NULL);
 
     CHECK_FOR_INTERRUPTS();
     return 0 == should_be_zero;
