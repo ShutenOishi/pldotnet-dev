@@ -67,7 +67,9 @@ jobs:
           Copy-Item -Recurse reference $base
           # Both engines use the same driver, including Windows file lock handling.
           Copy-Item scripts/benchmark.py "$base/scripts/benchmark.py" -Force
-          Copy-Item tests/performance/warm.sql "$base/tests/performance/warm.sql" -Force
+          foreach ($fixture in 'warm.sql', 'scalar-rows.sql', 'ef-context.sql') {
+              Copy-Item "tests/performance/$fixture" "$base/tests/performance/$fixture" -Force
+          }
           Copy-Item tests/efbench/Bench.cs "$base/tests/efbench/Bench.cs" -Force
           $env:GITHUB_SHA = git -C reference rev-parse HEAD
           $summary = $env:GITHUB_STEP_SUMMARY

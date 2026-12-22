@@ -31,7 +31,7 @@ CREATE FUNCTION bench_context(m int, rebuild boolean) RETURNS int STRICT LANGUAG
     }
 $$;
 
-CREATE TEMP TABLE context_samples (rebuild boolean, round int, ms numeric, bytes_per_call numeric);
+CREATE TEMP TABLE context_samples (rebuild boolean, round int, ms numeric, bytes bigint, checksum bigint);
 DO $$
 DECLARE
     rebuild_options boolean;
@@ -49,10 +49,12 @@ BEGIN
             elapsed := extract(epoch FROM clock_timestamp() - started) * 1000;
             allocated := bench_alloc() - allocated;
             IF actual IS DISTINCT FROM 2750 THEN RAISE EXCEPTION 'wrong sum %', actual; END IF;
-            IF r > 0 THEN INSERT INTO context_samples VALUES (rebuild_options, r, elapsed, allocated / 500.0); END IF;
+            IF r > 0 THEN INSERT INTO context_samples VALUES (rebuild_options, r, elapsed, allocated, actual); END IF;
         END LOOP;
         IF r = 0 THEN PERFORM pg_sleep(0.5); END IF;
     END LOOP;
 END $$;
-SELECT * FROM context_samples ORDER BY rebuild, round;
+SELECT 'ef_context', CASE WHEN rebuild THEN 'rebuild' ELSE 'defaults' END,
+       round, 500, ms, bytes, checksum
+FROM context_samples ORDER BY rebuild, round;
 ROLLBACK;

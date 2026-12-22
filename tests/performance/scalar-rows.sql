@@ -11,7 +11,7 @@ CREATE FUNCTION bench_first_value(m int, n int) RETURNS int STRICT LANGUAGE plcs
     return (int)Spi.ExecuteScalar(cmd)!;
 $$;
 
-CREATE TEMP TABLE first_samples (rows_per_call int, round int, ms numeric, bytes_per_call numeric);
+CREATE TEMP TABLE first_samples (rows_per_call int, round int, ms numeric, bytes bigint, checksum bigint);
 DO $$
 DECLARE
     n int;
@@ -28,10 +28,11 @@ BEGIN
             elapsed := extract(epoch FROM clock_timestamp() - started) * 1000;
             allocated := bench_alloc() - allocated;
             IF actual IS DISTINCT FROM 500500 THEN RAISE EXCEPTION 'wrong sum %', actual; END IF;
-            IF r > 0 THEN INSERT INTO first_samples VALUES (n, r, elapsed, allocated / 1000.0); END IF;
+            IF r > 0 THEN INSERT INTO first_samples VALUES (n, r, elapsed, allocated, actual); END IF;
         END LOOP;
         IF r = 0 THEN PERFORM pg_sleep(0.5); END IF;
     END LOOP;
 END $$;
-SELECT * FROM first_samples ORDER BY rows_per_call, round;
+SELECT 'spi_first', 'rows_' || rows_per_call, round, 1000, ms, bytes, checksum
+FROM first_samples ORDER BY rows_per_call, round;
 ROLLBACK;

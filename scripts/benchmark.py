@@ -220,8 +220,9 @@ def main():
                     postgres=psql("-c", "SHOW server_version"), sha=os.getenv("GITHUB_SHA"),
                     run_id=os.getenv("GITHUB_RUN_ID"), run_attempt=os.getenv("GITHUB_RUN_ATTEMPT"))
         samples = list(cold(installed))
-        output = psql("-f", "tests/performance/warm.sql")
-        samples.extend(sample(*line.split("|")) for line in output.splitlines())
+        for fixture in ("warm.sql", "scalar-rows.sql", "ef-context.sql"):
+            output = psql("-f", Path("tests/performance") / fixture)
+            samples.extend(sample(*line.split("|")) for line in output.splitlines())
         samples.extend(ef(installed))
         samples.extend(startup())
     finally:
