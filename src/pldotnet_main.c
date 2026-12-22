@@ -845,7 +845,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
 
             /* Keep the buffer bounded by cells. A TABLE declaration fixes
              * every output OID, so check its row type once per invocation. */
-            if ((!rettuple && resultTypeId != VOIDOID && decl.num_output_values == 0 &&
+            if ((!rettuple && resultTypeId != VOIDOID && decl.num_output_values <= 1 &&
                  width == 1 && TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId) ||
                 (result_type == TYPEFUNC_COMPOSITE && width > 0 && width <= SRF_BATCH_SLOTS &&
                  (decl.num_output_values == 0 || decl.num_output_values == width) &&

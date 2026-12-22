@@ -112,4 +112,31 @@ BEGIN
     END IF;
 END
 $test$;
+-- Single-column TABLE has scalar iterator elements, in FROM and in the
+-- select list. A NULL record must set the top-level result flag.
+CREATE FUNCTION batch_one(n int) RETURNS TABLE(v int) STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; ++i) yield return i % 2 == 0 ? null : i;
+$$;
+CREATE FUNCTION batch_one_array() RETURNS TABLE(items integer[]) LANGUAGE plcsharp AS $$
+    yield return new int?[] { 1, null };
+    yield return null;
+$$;
+CREATE FUNCTION record_null(whole boolean) RETURNS record STRICT LANGUAGE plcsharp AS $$
+    return whole ? null : new object?[] { DBNull.Value, 42 };
+$$;
+DO $test$
+BEGIN
+    IF ARRAY(SELECT v FROM batch_one(257)) IS DISTINCT FROM
+       ARRAY(SELECT CASE WHEN i % 2 = 1 THEN i END FROM generate_series(1,257) i)
+       OR ARRAY(SELECT batch_one(257) LIMIT 3) IS DISTINCT FROM ARRAY[1,NULL,3]
+       OR (SELECT count(items) FROM batch_one_array()) IS DISTINCT FROM 1
+       OR (SELECT batch_one_array() LIMIT 1) IS DISTINCT FROM ARRAY[1,NULL] THEN
+        RAISE EXCEPTION 'one-column table result';
+    END IF;
+    IF NOT EXISTS (SELECT FROM record_null(true) AS r(a int, b int) WHERE a IS NULL AND b IS NULL)
+       OR NOT EXISTS (SELECT FROM record_null(false) AS r(a int, b int) WHERE a IS NULL AND b = 42) THEN
+        RAISE EXCEPTION 'NULL record or DBNull field';
+    END IF;
+END
+$test$;
 ROLLBACK;

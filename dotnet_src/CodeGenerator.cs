@@ -415,8 +415,8 @@ namespace PlDotNET
                     }
                 }
 
-                string args = string.Join(", ", table_args);
-                ret += $"\nvar ({args}) = enumerator.Current;\n";
+                string target = table_args.Count == 1 ? table_args[0] : $"({string.Join(", ", table_args)})";
+                ret += $"\nvar {target} = enumerator.Current;\n";
             }
             else
             {
@@ -684,7 +684,7 @@ namespace PlDotNET
             else if (this.NumOutputValues == 1)
             {
                 // find the 1 output value and return it
-                int output_parameter_offset = Array.FindIndex(this.ParamModes, IsOutput);
+                int output_parameter_offset = Array.FindIndex(this.ParamModes, IsResultColumn);
                 var outResultName = $"argument_{output_parameter_offset}";
                 string outHandler = DatumConversion.ArrayTypes.ContainsKey((OID)this.ReturnTypeId) ? "OutputNullableArray" : "OutputNullableValue";
 
@@ -792,7 +792,14 @@ namespace PlDotNET
             // otherwise the plain type.
             string returnType;
 
-            if (!this.ParamModes.Any(IsResultColumn))
+            // A one-column TABLE yields the nullable scalar itself. C# has
+            // no single-element tuple declaration or deconstruction syntax.
+            if (this.NumOutputValues == 1 && this.ParamModes.Contains((byte)ProArgMode.Table))
+            {
+                int col = Array.IndexOf(this.ParamModes, (byte)ProArgMode.Table);
+                returnType = this.GetReturnType(this.ParamTypes[col], false);
+            }
+            else if (!this.ParamModes.Any(IsResultColumn))
             {
                 returnType = this.SimpleReturnType;
             }

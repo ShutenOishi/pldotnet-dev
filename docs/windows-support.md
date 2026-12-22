@@ -104,6 +104,19 @@ SELECT plus_one(41);
 
 `Spi.ExecuteReader(cmd)` also accepts a disconnected command. Generated C# aliases `NpgsqlMultiHostDataSource`, `NpgsqlConnection`, `NpgsqlCommand` and `NpgsqlDataReader` to the synchronous adapters. Use explicit parameter types for nulls and ambiguous values. A failed statement rolls back an internal subtransaction and exposes a `PostgresException`. Fully qualified client Npgsql calls retain normal network behavior. Use single statements and positional parameters where possible to benefit from [bounded SPI plan reuse](deployment.md#spi-plan-reuse). Compatibility handling for named parameters and multi-statement strings implements a subset of PostgreSQL syntax. See [EF Core over SPI](efcore-spi.md) for LINQ, saves and limits.
 
+## Returning rows
+
+For a one-column table, yield the scalar itself. For multiple columns, yield a tuple in declaration order. Nullable elements represent SQL NULLs.
+
+```sql
+CREATE FUNCTION odd_numbers(n int) RETURNS TABLE(v int) STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; i += 2) yield return i;
+$$;
+SELECT * FROM odd_numbers(5);
+```
+
+Use `RETURNS SETOF record` for a caller-supplied column list. Each row is an `object?[]` with the matching number and types of fields. A string maps to `text`. Supply an explicit `NpgsqlParameter` for `varchar` or other ambiguous types. See [the row examples](../tests/batches.sql) and [the batch measurements](measurements.md#table-functions).
+
 ## What CI checks
 
 The [PG19 workflow](https://github.com/ShutenOishi/pldotnet-dev/actions/workflows/windows.yml?query=branch%3Amodernize-efcore) installs each ZIP in a clean prefix and runs [verify.py](../scripts/verify.py). It checks the 0.9 → 0.10 → 0.11 → 0.12 upgrade and fresh installation, login and SQL warmup, plan invalidation, runtime and driver versions, functions, sets, triggers, SPI, EF, cancellation, privileges and 10,000 calls in one backend. It requires at least 569 SQL assertions with no false or null results. The additional `--xunit` step runs the client suite against another disposable database. Only the external test client uses a database connection string. The SQL driver sets the session time zone to UTC for the timestamp assertions. Each job also checks [concurrent cache writes and tampering](../scripts/test-cache.py), runs the [benchmark suite](measurements.md) and uploads the ZIP, logs, raw JSON, Markdown summary and resource samples. Repeated local runs reuse `logs/`, so save artifacts of interest before the next run.

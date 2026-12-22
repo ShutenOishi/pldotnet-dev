@@ -215,12 +215,11 @@ namespace PlDotNET.Handler
         /// <summary>
         /// Convert a C# `object[]` into a C `pldotnet_Result*`
         /// </summary>
-        public bool OutputSetValue(object[] values, IntPtr output)
+        public bool OutputSetValue(object?[]? values, IntPtr output)
         {
             if (values == null)
             {
-                // FIXME, consider handling this better
-                Elog.Info($"FIXME: returning 'true' on null input to OutputSetValue()");
+                OutputResult.SetDatumResult(IntPtr.Zero, true, output, -1, 0);
                 return true;
             }
 
@@ -228,7 +227,8 @@ namespace PlDotNET.Handler
 
             for (int i = 0; i < values.Length; i++)
             {
-                if (values[i] == null)
+                object? field = values[i];
+                if (field is null or DBNull)
                 {
                     // We don't know the OID of NULL, but pldotnet_main.c
                     // should handle this gracefully for NULL.
@@ -236,8 +236,8 @@ namespace PlDotNET.Handler
                 }
                 else
                 {
-                    bool isNull = values[i] is NpgsqlParameter { Value: null or DBNull };
-                    var (datum, oid) = SingleValueOutput(values[i]);
+                    bool isNull = field is NpgsqlParameter { Value: null or DBNull };
+                    var (datum, oid) = SingleValueOutput(field);
                     OutputResult.SetDatumResult(datum, isNull, output, i, (uint)oid);
                 }
             }
