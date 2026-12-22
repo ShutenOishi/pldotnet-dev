@@ -1,0 +1,82 @@
+# Starting PL/C# in a connection pool
+
+By default each PostgreSQL backend starts its own CLR when the native extension loads and compiles each function on demand. No disk cache, login hook or server restart is required for normal use. The validator can also compile a function at creation in the current backend. A different backend still has its own CLR, delegates, EF services and JIT code.
+
+For an existing installation, deploy matching native and managed binaries with the server stopped, then run `ALTER EXTENSION pldotnet UPDATE TO '0.11';` in each database. Fresh installations still use `CREATE EXTENSION pldotnet;`. See [deployment and privileges](deployment.md) and the [timings and measurement boundaries](measurements.md).
+
+## A pool hook
+
+For a pool of long-lived connections, start by running this once on **each new physical connection**. Replace the example with an existing, schema-qualified function. Use input argument types to disambiguate overloads.
+
+```sql
+SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);
+```
+
+The result is the number of successfully prepared entries, including cache hits. No arguments, NULL or an empty array starts the runtime only and returns zero. The call prepares the managed handler for JIT and compiles the SQL body or loads the approved DLL and compiles its wrapper. It never calls the target function. First-use work can remain in the method, framework or iterator.
+
+* The SQL function is security invoker with public execution revoked. Grant schema usage and execution explicitly to a pool role if needed. Each target must be a superuser-owned PL/C# routine that the current user may execute in a schema they can use.
+* Pass up to 64 entries. NULL elements are skipped. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
+* Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. To opt into a broader warmup, explicitly select the routines you want. Inspect the list before deploying. There is no automatic scan at login.
+
+```sql
+GRANT USAGE ON SCHEMA pldotnet TO app_reader;
+GRANT EXECUTE ON FUNCTION pldotnet.plcsharp_warmup(regprocedure[]) TO app_reader;
+
+-- In the application database, prepare up to 64 eligible functions.
+SELECT pldotnet.plcsharp_warmup(ARRAY(
+    SELECT p.oid::regprocedure
+    FROM pg_catalog.pg_proc AS p
+    JOIN pg_catalog.pg_language AS l ON l.oid = p.prolang
+    JOIN pg_catalog.pg_roles AS r ON r.oid = p.proowner
+    WHERE l.lanname = 'plcsharp' AND r.rolsuper AND p.prokind = 'f'
+      AND has_schema_privilege(p.pronamespace, 'USAGE')
+      AND has_function_privilege(p.oid, 'EXECUTE')
+    ORDER BY p.oid LIMIT 64
+));
+```
+
+Compilation spends CPU and memory even when the client never runs the function. A transaction pool needs a hook on the server connection. A statement on a random client connection warms only its assigned backend.
+
+## Automatic login
+
+As an administrator, scope session preload to a role and database. Preserve other existing preload entries. Reconnect after changing these settings.
+
+```sql
+ALTER ROLE app_reader IN DATABASE appdb SET session_preload_libraries = 'pldotnet';
+ALTER ROLE app_reader IN DATABASE appdb SET pldotnet.warmup =
+    'public.plus_one(integer);app.total(integer,text)';
+```
+
+Loading the library at session startup requests the CLR even if `pldotnet.warmup` is empty (the default). This superuser setting is a semicolon-separated list of routine signatures, with a limit of 64 entries. Use qualified names and omit semicolons inside identifiers. Startup processes each entry independently, skips excess entries with a warning, and warns on ordinary host or compiler errors. It moves latency to connection setup. A missing native library or dependency can still prevent login under PostgreSQL's preload rules. A fatal CLR or native crash cannot be isolated by a SQL subtransaction. Keep a separate administrative login. To undo, reset both settings for that role and database.
+
+A plain `LOAD 'pldotnet'` starts the CLR in a normal session. Use the SQL API to prepare functions after login. Changing `pldotnet.warmup` mid-session does not rerun the hook.
+
+* `shared_preload_libraries` registers native settings only. Use session preload **instead of combining both** for automatic compilation. PostgreSQL can skip initializing an already loaded module a second time. The SQL hook works with shared preload.
+* `local_preload_libraries` is restricted to `$libdir/plugins`. The packages deliberately install no plugin there. A protected Linux symlink to the same installed module was tested. Exposing it lets ordinary users request a CLR on login. Avoid duplicate module copies and prefer the administrator-controlled session setting. See [PostgreSQL library preloading](https://www.postgresql.org/docs/19/runtime-config-client.html#RUNTIME-CONFIG-CLIENT-PRELOAD).
+
+## Reuse compiled assemblies across backends
+
+This option is independent of SQL and login warmup. A fresh process can load authenticated IL without repeating Roslyn compilation. It still starts CoreCLR. Enable it in three steps.
+
+1. Provision a **random 32-byte secret** as 64 hex characters in the protected PostgreSQL service environment variable `PLDOTNET_CACHE_KEY`. For example, generate it with `openssl rand -hex 32` or PowerShell 7 `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`. Keep it outside the cache and SQL settings. Use a separate key per cluster. Protect the service environment and dumps. Restart the service to inherit or rotate the key.
+2. Keep `PGDATA` private to the service account and administrators. The server creates `PGDATA/pldotnet_cache` on demand with Unix mode 0700 and files with mode 0600. Windows inherits the data directory ACL, so verify effective permissions before enabling it. Directory links and reparse points are rejected. Never install engine or application DLLs in this writable area.
+3. As a superuser, set `pldotnet.assembly_cache = on` for the desired sessions. Its default is off. A session can populate the cache ahead of other backends.
+
+```sql
+SET pldotnet.assembly_cache = on;
+SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);
+-- For future connections in a selected application database
+ALTER ROLE app_reader IN DATABASE appdb SET pldotnet.assembly_cache = on;
+```
+
+The first miss compiles normally. In a fresh session, `SET client_min_messages = debug1;` before a call shows an authenticated hit. The cache covers named functions, including generated DLL wrappers. Anonymous `DO` blocks bypass it. Every new backend still checks the installed DLL and loads that DLL from the approved directory. Recycle existing backends after changing installed files.
+
+The cache uses 1,024 hash slots, each holding at most 1 MiB of IL plus a 32-byte tag. Larger images bypass storage. The digest covers the function OID, generated handler and function source (including signature and templates), approved DLL contents where applicable, runtime version and platform, engine, compiler and metadata reference module IDs. These inputs derive a per-entry HMAC-SHA256 key from the service secret. The engine verifies the tag in constant time and loads the same bytes from memory. A miss, collision, changed input, key rotation, corruption or invalid tag leads to recompilation. Writers publish complete same-directory temporary files by atomic rename. An unavailable key or filesystem falls back to Roslyn with a warning once per backend. Disable the GUC to bypass disk reuse. With the server stopped, the entire cache directory, including temporary files left by interrupted writes, can be removed safely.
+
+Cache files can contain code and literals from uncommitted or dropped definitions. Protect backups and remove old files according to site policy. Authentication covers cache tampering while the service secret and installed dependencies remain trusted. Administrator-authored C# has access to the service environment. Neither the MAC nor an AssemblyLoadContext confines it.
+
+## EF Core and JIT
+
+Generic warmup cannot infer which context, model, arguments or query are safe. In a reviewed read-only entry point, provide an explicit branch to construct the context and access `db.Model`, or execute the same parameterized compiled query once with safe data. Call that branch from the pool hook **in the same function and backend**. See [First in the benchmark DLL](../tests/efbench/Bench.cs). Each call creates and disposes its own context. The test uses a temporary table for isolation. Account for SQL permissions, RLS, side effects, model keys and tenant state. Avoid priming writes, reusing a DbContext across requests or retaining a connection in a static field.
+
+Keep the installed engine's ReadyToRun default. User assemblies are collectible, and the runtime [ignores their ReadyToRun code](https://learn.microsoft.com/en-us/dotnet/standard/assembly/unloadability#limitations). Neither backend JIT state nor EF model instances transfer from another process. A background worker would pay its own startup and could only seed disk entries, which an ordinary pool or deployment session can already do.

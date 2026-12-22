@@ -22,6 +22,10 @@ SELECT plus_one(41);
 
 The expected result is `42`. See [the SQL tests](tests/csharp) for nullable inputs, records, sets, array and range handling, anonymous blocks, procedures and triggers. The [type mappings](dotnet_src/TypeHandlers/Handler.cs) and [SPI examples](tests/csharp/testspi.sql) show which types and operations are implemented.
 
+## Faster first calls
+
+For a pool, run `SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);` on each new physical connection. [Session preload and authenticated assembly caching](docs/warmup.md) are optional. Existing databases need the [0.11 catalog update](docs/windows-support.md#files-and-upgrade) for the SQL hook.
+
 ## Query the current session
 
 Use [EF Core over SPI](docs/efcore-spi.md) to run LINQ and `SaveChanges` against the caller's transaction without a connection string. For a mapped context named `Store` the function body can be as small as
