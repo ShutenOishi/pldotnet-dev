@@ -72,4 +72,44 @@ BEGIN
     END IF;
 END
 $test$;
+-- Reuse a single function with different result descriptors. Reject
+-- a bad row even if several complete batches precede it.
+CREATE FUNCTION batch_record(n int, mode int) RETURNS SETOF record STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; ++i)
+    {
+        if (mode == 1) yield return new object?[] { (long)i };
+        else if (mode == 2 && i == n) yield return new object?[] { i };
+        else if (mode == 3 && i == n) yield return new object?[] { (long)i, null };
+        else if (i % 5 == 0) yield return null;
+        else yield return new object?[] { i, new NpgsqlParameter {
+            NpgsqlDbType = NpgsqlDbType.Varchar, Value = i % 2 == 0 ? DBNull.Value : $"行{i}" } };
+    }
+$$;
+DO $test$
+DECLARE mode integer;
+BEGIN
+    IF (SELECT count(*) FROM batch_record(513,0) AS r(id int, label varchar)) <> 513 OR EXISTS (
+        SELECT FROM ROWS FROM (batch_record(513,0) AS (id int, label varchar))
+                    WITH ORDINALITY AS r(id, label, pos)
+        WHERE id IS DISTINCT FROM CASE WHEN pos % 5 <> 0 THEN pos END
+           OR label IS DISTINCT FROM CASE WHEN pos % 5 <> 0 AND pos % 2 = 1 THEN '行' || pos END
+    ) THEN
+        RAISE EXCEPTION 'record batches or NULLs';
+    END IF;
+    FOREACH mode IN ARRAY ARRAY[2,3] LOOP
+        BEGIN
+            PERFORM * FROM batch_record(257,mode) AS r(id int, label varchar);
+            RAISE EXCEPTION 'bad record shape accepted';
+        EXCEPTION WHEN external_routine_exception THEN
+            IF (mode = 2 AND SQLERRM NOT LIKE '%Expected 2 record fields%') OR
+               (mode = 3 AND SQLERRM NOT LIKE '%Record column 1 expects INT4OID%') THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+    IF (SELECT sum(id) FROM batch_record(257,1) AS r(id bigint)) IS DISTINCT FROM 33153 THEN
+        RAISE EXCEPTION 'record descriptor change or cleanup';
+    END IF;
+END
+$test$;
 ROLLBACK;

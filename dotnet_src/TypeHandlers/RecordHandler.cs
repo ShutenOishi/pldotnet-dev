@@ -73,11 +73,57 @@ namespace PlDotNET.Handler
         /// <returns>A tuple containing the datum and OID.</returns>
         public static (IntPtr, OID) SingleValueOutput(object value)
         {
+            // Avoid constructing a disconnected parameter for common values
+            // with a fixed default mapping. Explicit parameter types win.
+            OID type = value switch
+            {
+                int => OID.INT4OID,
+                long => OID.INT8OID,
+                short => OID.INT2OID,
+                bool => OID.BOOLOID,
+                string => OID.TEXTOID,
+                float => OID.FLOAT4OID,
+                double => OID.FLOAT8OID,
+                Guid => OID.UUIDOID,
+                _ => default,
+            };
+            if (type != default) return (DatumConversion.OutputNullableValue(type, value), type);
+
             var parameter = value as NpgsqlParameter ?? new NpgsqlParameter { Value = value };
             OID oid = DatumConversion.ParameterOid(parameter);
             IntPtr datum = DatumConversion.OutputNullableValue(oid, parameter.Value);
 
             return (datum, oid);
+        }
+
+        /// <summary>Write one record into the caller's row-major SRF batch.</summary>
+        public static void OutputBatchRow(object?[]? fields, Span<nint> values, Span<bool> nulls,
+            ReadOnlySpan<OID> types)
+        {
+            if (fields == null)
+            {
+                nulls.Fill(true);
+                values.Clear();
+                return;
+            }
+            if (fields.Length != types.Length)
+                throw new InvalidOperationException($"Expected {types.Length} record fields, received {fields.Length}.");
+
+            for (int i = 0; i < fields.Length; ++i)
+            {
+                object? field = fields[i];
+                nulls[i] = field is null or DBNull or NpgsqlParameter { Value: null or DBNull };
+                if (nulls[i])
+                {
+                    values[i] = 0;
+                    continue;
+                }
+
+                var (datum, type) = SingleValueOutput(field!);
+                if (type != types[i])
+                    throw new InvalidOperationException($"Record column {i + 1} expects {types[i]}, received {type}.");
+                values[i] = datum;
+            }
         }
 
         /// <inheritdoc />

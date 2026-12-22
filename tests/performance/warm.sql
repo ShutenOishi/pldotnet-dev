@@ -19,6 +19,9 @@ $$;
 CREATE FUNCTION bench_pairs(n int) RETURNS TABLE(a int, b int) STRICT LANGUAGE plcsharp AS $$
     for (int i = 1; i <= n; i++) yield return (i, 2 * i);
 $$;
+CREATE FUNCTION bench_records(n int) RETURNS SETOF record STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; i++) yield return new object[] { i, 2 * i };
+$$;
 CREATE FUNCTION bench_count(m int) RETURNS int STRICT LANGUAGE plcsharp AS $$
     using var cmd = new Npgsql.NpgsqlCommand("SELECT count(*)::int FROM pg_temp.items WHERE \"Amount\" >= $1");
     cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, m);
@@ -85,6 +88,12 @@ INSERT INTO cases VALUES
 ('spi_reader', 5000, 192500, 'SELECT sum(%s) FROM generate_series(1,5000) i',
     ARRAY['bench_reader(i % 10 + 1)', 'pl_reader(i % 10 + 1)',
           '(SELECT sum("Amount")::int FROM pg_temp.items WHERE "Amount" >= i % 10 + 1)']);
+
+-- Use the same SQL and PL/pgSQL controls as the declared pair.
+INSERT INTO cases
+SELECT 'records', operations, expected, query,
+       ARRAY['bench_records(100000) AS t(a int, b int)', variants[2], variants[3]]
+FROM cases WHERE workload = 'pairs';
 
 -- The paired reference uses this driver with its own, older scalars.sql.
 INSERT INTO cases

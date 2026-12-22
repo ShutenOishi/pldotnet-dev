@@ -271,6 +271,7 @@ namespace PlDotNET
                     public int Capacity;
                     public int Used;
                     public int Width;
+                    public OID* Types;
                 }}
                 public static Dictionary<ulong, IEnumerator<{this.SimpleReturnType}>> EnumeratorCache = new Dictionary<ulong, IEnumerator<{this.SimpleReturnType}>>();" :
                     "// skipping SRF cache; not a set-returning function";
@@ -284,12 +285,19 @@ namespace PlDotNET
             uint[] columns;
             if (this.ParamModes.Contains((byte)ProArgMode.Table))
                 columns = this.ParamTypes.Where((_, i) => IsResultColumn(this.ParamModes[i])).ToArray();
-            else if (this.NumOutputValues == 0 && (OID)this.ReturnTypeId != OID.RECORDOID)
-                columns = [this.ReturnTypeId];
+            else if (this.NumOutputValues == 0)
+                columns = (OID)this.ReturnTypeId == OID.RECORDOID ? [] : [this.ReturnTypeId];
             else
                 return string.Empty;
 
             var writes = new StringBuilder();
+            if (columns.Length == 0)
+            {
+                writes.AppendLine("int start = i * batch->Width;");
+                writes.AppendLine("RecordHandler.OutputBatchRow(item, values.Slice(start, batch->Width), " +
+                    "nulls.Slice(start, batch->Width), new ReadOnlySpan<OID>(batch->Types, batch->Width));");
+            }
+
             for (int col = 0; col < columns.Length; ++col)
             {
                 uint type = columns[col];
@@ -306,9 +314,10 @@ namespace PlDotNET
                 if (call_mode == (int)CallMode.SrfBatch)
                 {
                     var batch = (SrfBatch*)output;
-                    if (batch->Width != {{columns.Length}})
+                    const int declaredWidth = {{columns.Length}};
+                    if (declaredWidth != 0 && batch->Width != declaredWidth)
                         throw new InvalidOperationException("Unexpected SRF row width.");
-                    int cells = batch->Capacity * {{columns.Length}};
+                    int cells = batch->Capacity * batch->Width;
                     var values = new Span<nint>(batch->Values, cells);
                     var nulls = new Span<bool>(batch->Nulls, cells);
                     var iterator = EnumeratorCache[call_id];

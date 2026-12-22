@@ -692,6 +692,7 @@ typedef struct SrfBatch {
     int capacity;
     int used;
     int width;
+    Oid *types;
 } SrfBatch;
 
 static Datum materialize_srf(FunctionCallInfo fcinfo,
@@ -704,9 +705,14 @@ static Datum materialize_srf(FunctionCallInfo fcinfo,
     Datum values[SRF_BATCH_SLOTS];
     bool nulls[lengthof(values)];
     int width = rs->expectedDesc->natts;
-    SrfBatch batch = {values, nulls, SRF_BATCH_SLOTS / width, 0, width};
+    Oid types[SRF_BATCH_SLOTS];
+    SrfBatch batch = {values, nulls, SRF_BATCH_SLOTS / width, 0, width, types};
     int status;
 
+    /* An anonymous record can have a different column list on every call.
+     * Its generated handler must validate each non-null field before use. */
+    for (int i = 0; i < width; ++i)
+        types[i] = TupleDescAttr(rs->expectedDesc, i)->atttypid;
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
     iterator = AllocSetContextCreate(caller, "PL/C# iterator", ALLOCSET_SMALL_SIZES);
     MemoryContextSwitchTo(iterator);
@@ -841,8 +847,9 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
              * every output OID, so check its row type once per invocation. */
             if ((!rettuple && resultTypeId != VOIDOID && decl.num_output_values == 0 &&
                  width == 1 && TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId) ||
-                (result_type == TYPEFUNC_COMPOSITE && width > 1 && width <= SRF_BATCH_SLOTS &&
-                 decl.num_output_values == width && equalRowTypes(desc, rs->expectedDesc)))
+                (result_type == TYPEFUNC_COMPOSITE && width > 0 && width <= SRF_BATCH_SLOTS &&
+                 (decl.num_output_values == 0 || decl.num_output_values == width) &&
+                 equalRowTypes(desc, rs->expectedDesc)))
                 return materialize_srf(fcinfo, &decl, output);
         }
 

@@ -6,6 +6,12 @@ The new `pairs` case in [warm.sql](../tests/performance/warm.sql) sums both colu
 
 Local Ubuntu x64, PG19.0 and .NET 11.0.0 ReadyToRun, order A, B, B, A, A, B with one warmup and nine timed rounds per backend. A was `c08111d`. The median time for C# was 179.01 → 14.02 ms, with ranges of 107.45–425.54 and 12.48–82.58 ms. PL/pgSQL went from 35.48 to 78.92 ms, SQL from 13.10 to 11.92 ms. C# improved in every pair, but the drift in the controls makes the size of the change uncertain. The managed allocation counter remained at 0.0006 bytes per row.
 
+### Dynamic records
+
+The `records` case returns the same two integers as `object[]` from a `SETOF record` function. PL/pgSQL and SQL controls are the same as in `pairs`. The generated handler uses the current caller's record descriptor and checks each non-null value. Common primitive fields use their default mapping directly, avoiding a temporary Npgsql parameter. Explicitly typed parameters remain available for ambiguous types.
+
+Same local method and order, now comparing `00e6cf0` with both changes together. Managed bytes per row fell from 472 to 88, including the user array and boxed values. Across 27 rounds the C# median was 150.71 → 42.14 ms. Ranges of 92.64–402.13 and 17.28–193.60 ms overlap. The controls also varied, with PL/pgSQL at 38.91 → 68.98 ms and SQL at 11.94 → 13.08 ms. Prefer the declared table when the shape is fixed.
+
 ## Positional SPI calls
 
 ### Starting point
