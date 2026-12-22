@@ -34,4 +34,42 @@ BEGIN
     END IF;
 END
 $test$;
+-- A three-column batch holds 85 whole rows. Exercise spilled text and
+-- arrays, NULLs, a partial final batch and errors after a complete batch.
+CREATE FUNCTION batch_table(n int) RETURNS TABLE(id int, label text, data int[])
+STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; ++i)
+        yield return (i, i % 2 == 0 ? null : new string('界', i),
+                      i % 3 == 0 ? null : new int?[] { -i, null, i });
+$$;
+CREATE FUNCTION batch_table_fault() RETURNS TABLE(id int, label text)
+LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= 129; ++i) yield return (i, "ok");
+    throw new Exception("table iteration failed");
+$$;
+DO $test$
+DECLARE n integer;
+BEGIN
+    FOREACH n IN ARRAY ARRAY[0,1,84,85,86,170,171,513] LOOP
+        IF (SELECT count(*) FROM batch_table(n)) <> n OR EXISTS (
+            SELECT FROM batch_table(n) WITH ORDINALITY AS t(i, s, a, pos)
+            WHERE i IS DISTINCT FROM pos
+               OR s IS DISTINCT FROM CASE WHEN i % 2 <> 0 THEN repeat('界',i) END
+               OR a IS DISTINCT FROM CASE WHEN i % 3 <> 0 THEN ARRAY[-i,NULL,i] END
+        ) THEN
+            RAISE EXCEPTION 'table batch of %', n;
+        END IF;
+    END LOOP;
+    BEGIN
+        PERFORM * FROM batch_table_fault();
+        RAISE EXCEPTION 'missing table iterator error';
+    EXCEPTION WHEN external_routine_exception THEN
+        IF SQLERRM NOT LIKE '%table iteration failed%' THEN RAISE; END IF;
+    END;
+    IF (SELECT (batch_table_fault()).id LIMIT 1) IS DISTINCT FROM 1 OR
+       (SELECT sum(id) FROM batch_table(3)) IS DISTINCT FROM 6 THEN
+        RAISE EXCEPTION 'table early termination or cleanup';
+    END IF;
+END
+$test$;
 ROLLBACK;

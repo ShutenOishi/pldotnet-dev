@@ -685,23 +685,26 @@ static int invoke_with_arguments(FunctionCallInfo fcinfo,
 /* FROM already consumes the whole SRF. Let PostgreSQL's tuplestore handle
  * work_mem and spilling, with a short-lived allocation context per batch.
  * SELECT-list calls stay value-per-call, including early LIMIT and cleanup. */
-typedef struct ScalarBatch {
+#define SRF_BATCH_SLOTS 256
+typedef struct SrfBatch {
     Datum *values;
     bool *nulls;
     int capacity;
     int used;
-} ScalarBatch;
+    int width;
+} SrfBatch;
 
-static Datum materialize_scalar(FunctionCallInfo fcinfo,
-                                const pldotnet_UserFunctionDeclaration *decl,
-                                pldotnet_Result *output) {
+static Datum materialize_srf(FunctionCallInfo fcinfo,
+                             const pldotnet_UserFunctionDeclaration *decl,
+                             pldotnet_Result *output) {
     ReturnSetInfo *rs = (ReturnSetInfo *)fcinfo->resultinfo;
     MemoryContext caller = CurrentMemoryContext;
     MemoryContext iterator, scratch;
     cb_data *cb;
-    Datum values[256];
+    Datum values[SRF_BATCH_SLOTS];
     bool nulls[lengthof(values)];
-    ScalarBatch batch = {values, nulls, lengthof(values), 0};
+    int width = rs->expectedDesc->natts;
+    SrfBatch batch = {values, nulls, SRF_BATCH_SLOTS / width, 0, width};
     int status;
 
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
@@ -715,7 +718,7 @@ static Datum materialize_scalar(FunctionCallInfo fcinfo,
     MemoryContextRegisterResetCallback(iterator, &cb->cb_record);
     status = invoke_with_arguments(fcinfo, decl, cb->call_id, CALL_SRF_FIRST, output);
     if (status != RETURN_SRF_NEXT)
-        elog(ERROR, "pldotnet: cannot initialize scalar SRF");
+        elog(ERROR, "pldotnet: cannot initialize SRF");
 
     scratch = AllocSetContextCreate(iterator, "PL/C# batch", ALLOCSET_SMALL_SIZES);
     MemoryContextSwitchTo(scratch);
@@ -725,11 +728,11 @@ static Datum materialize_scalar(FunctionCallInfo fcinfo,
                                    NULL, 0, NULL, &batch);
         pldotnet_CheckManagedResult(status);
         if ((status != RETURN_SRF_NEXT && status != RETURN_SRF_DONE) ||
-            batch.used < 0 || batch.used > (int)lengthof(values) ||
+            batch.used < 0 || batch.used > batch.capacity ||
             (batch.used == 0 && status == RETURN_SRF_NEXT))
-            elog(ERROR, "pldotnet: invalid scalar SRF batch");
+            elog(ERROR, "pldotnet: invalid SRF batch");
         for (int i = 0; i < batch.used; ++i)
-            tuplestore_putvalues(rs->setResult, rs->setDesc, &values[i], &nulls[i]);
+            tuplestore_putvalues(rs->setResult, rs->setDesc, &values[i * width], &nulls[i * width]);
         MemoryContextReset(scratch);
     } while (status == RETURN_SRF_NEXT);
 
@@ -830,12 +833,18 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         FuncCallContext *funcctx;
         ReturnSetInfo *rs = (ReturnSetInfo *)fcinfo->resultinfo;
 
-        if (!rettuple && resultTypeId != VOIDOID && decl.num_output_values == 0 &&
-            rs && IsA(rs, ReturnSetInfo) && (rs->allowedModes & SFRM_Materialize) &&
-            (rs->allowedModes & SFRM_Materialize_Preferred) && rs->expectedDesc &&
-            rs->expectedDesc->natts == 1 &&
-            TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId)
-            return materialize_scalar(fcinfo, &decl, output);
+        if (rs && IsA(rs, ReturnSetInfo) && (rs->allowedModes & SFRM_Materialize) &&
+            (rs->allowedModes & SFRM_Materialize_Preferred) && rs->expectedDesc) {
+            int width = rs->expectedDesc->natts;
+
+            /* Keep the buffer bounded by cells. A TABLE declaration fixes
+             * every output OID, so check its row type once per invocation. */
+            if ((!rettuple && resultTypeId != VOIDOID && decl.num_output_values == 0 &&
+                 width == 1 && TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId) ||
+                (result_type == TYPEFUNC_COMPOSITE && width > 1 && width <= SRF_BATCH_SLOTS &&
+                 decl.num_output_values == width && equalRowTypes(desc, rs->expectedDesc)))
+                return materialize_srf(fcinfo, &decl, output);
+        }
 
         // The first time we're called, we need to perform setup here and in
         // dotnet

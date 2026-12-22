@@ -263,35 +263,56 @@ namespace PlDotNET
         public string BuildSRFCache()
         {
             return this.Retset ?
-                $@"// Layout matches ScalarBatch in pldotnet_main.c
-                private unsafe struct ScalarBatch
+                $@"// Layout matches SrfBatch in pldotnet_main.c
+                private unsafe struct SrfBatch
                 {{
                     public nint* Values;
                     public bool* Nulls;
                     public int Capacity;
                     public int Used;
+                    public int Width;
                 }}
                 public static Dictionary<ulong, IEnumerator<{this.SimpleReturnType}>> EnumeratorCache = new Dictionary<ulong, IEnumerator<{this.SimpleReturnType}>>();" :
                     "// skipping SRF cache; not a set-returning function";
         }
 
-        private string BuildScalarBatch()
+        private string BuildSrfBatch()
         {
-            if (!this.Retset || this.NumOutputValues != 0 ||
-                (OID)this.ReturnTypeId is OID.RECORDOID or OID.VOIDOID)
+            if (!this.Retset || (OID)this.ReturnTypeId == OID.VOIDOID)
                 return string.Empty;
 
-            string method = DatumConversion.ArrayTypes.ContainsKey((OID)this.ReturnTypeId)
-                ? "OutputNullableArray" : "OutputNullableValue";
-            string handler = DatumConversion.GetTypeHandlerName(this.ReturnTypeId);
+            uint[] columns;
+            if (this.ParamModes.Contains((byte)ProArgMode.Table))
+                columns = this.ParamTypes.Where((_, i) => IsResultColumn(this.ParamModes[i])).ToArray();
+            else if (this.NumOutputValues == 0 && (OID)this.ReturnTypeId != OID.RECORDOID)
+                columns = [this.ReturnTypeId];
+            else
+                return string.Empty;
+
+            var writes = new StringBuilder();
+            for (int col = 0; col < columns.Length; ++col)
+            {
+                uint type = columns[col];
+                string method = DatumConversion.ArrayTypes.ContainsKey((OID)type)
+                    ? "OutputNullableArray" : "OutputNullableValue";
+                string handler = DatumConversion.GetTypeHandlerName(type);
+                string field = columns.Length == 1 ? "item" : $"item.Item{col + 1}";
+                string slot = columns.Length == 1 ? "i" : $"i * {columns.Length} + {col}";
+                writes.AppendLine($"nulls[{slot}] = {field} == null;");
+                writes.AppendLine($"values[{slot}] = {handler}Obj.{method}({field});");
+            }
+
             return $$"""
                 if (call_mode == (int)CallMode.SrfBatch)
                 {
-                    var batch = (ScalarBatch*)output;
-                    var values = new Span<nint>(batch->Values, batch->Capacity);
-                    var nulls = new Span<bool>(batch->Nulls, batch->Capacity);
+                    var batch = (SrfBatch*)output;
+                    if (batch->Width != {{columns.Length}})
+                        throw new InvalidOperationException("Unexpected SRF row width.");
+                    int cells = batch->Capacity * {{columns.Length}};
+                    var values = new Span<nint>(batch->Values, cells);
+                    var nulls = new Span<bool>(batch->Nulls, cells);
                     var iterator = EnumeratorCache[call_id];
-                    for (int i = 0; i < values.Length; ++i)
+                    for (int i = 0; i < batch->Capacity; ++i)
                     {
                         if (!iterator.MoveNext())
                         {
@@ -299,10 +320,9 @@ namespace PlDotNET
                             return (int)ReturnMode.SrfDone;
                         }
                         var item = iterator.Current;
-                        nulls[i] = item == null;
-                        values[i] = {{handler}}Obj.{{method}}(item);
+                        {{writes}}
                     }
-                    batch->Used = values.Length;
+                    batch->Used = batch->Capacity;
                     return (int)ReturnMode.SrfNext;
                 }
                 """;
@@ -327,7 +347,7 @@ namespace PlDotNET
                 return "// skipping SRF setup; not a set-returning function";
             }
 
-            return BuildScalarBatch() + @"
+            return BuildSrfBatch() + @"
                     // Elog.Info($""Entering inside SRF code. call_id: {call_id}"");
                     if (call_mode == (int)CallMode.SrfFirst){
                         // Elog.Info($""Got SRF_FIRST on call_id {call_id}"");

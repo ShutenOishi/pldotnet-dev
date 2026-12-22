@@ -1,5 +1,11 @@
 # PL/C# measurements and engineering decisions
 
+## Table functions
+
+The new `pairs` case in [warm.sql](../tests/performance/warm.sql) sums both columns of 100,000 rows `(i, 2 * i)` and checks 15,000,150,000. The C# and PL/pgSQL functions use `RETURNS TABLE`. SQL uses `generate_series`. For a two-column table each managed batch now supplies 128 rows. NULL flags and by-reference values stay valid through the tuplestore copy. [Boundary and spill checks](../tests/batches.sql) include a width that does not divide 256.
+
+Local Ubuntu x64, PG19.0 and .NET 11.0.0 ReadyToRun, order A, B, B, A, A, B with one warmup and nine timed rounds per backend. A was `c08111d`. The median time for C# was 179.01 → 14.02 ms, with ranges of 107.45–425.54 and 12.48–82.58 ms. PL/pgSQL went from 35.48 to 78.92 ms, SQL from 13.10 to 11.92 ms. C# improved in every pair, but the drift in the controls makes the size of the change uncertain. The managed allocation counter remained at 0.0006 bytes per row.
+
 ## Positional SPI calls
 
 ### Starting point

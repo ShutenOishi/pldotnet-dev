@@ -16,6 +16,9 @@ CREATE FUNCTION bench_nullable(i int) RETURNS int LANGUAGE plcsharp AS $$ return
 CREATE FUNCTION bench_series(n int) RETURNS SETOF int STRICT LANGUAGE plcsharp AS $$
     for (int i = 1; i <= n; i++) yield return i;
 $$;
+CREATE FUNCTION bench_pairs(n int) RETURNS TABLE(a int, b int) STRICT LANGUAGE plcsharp AS $$
+    for (int i = 1; i <= n; i++) yield return (i, 2 * i);
+$$;
 CREATE FUNCTION bench_count(m int) RETURNS int STRICT LANGUAGE plcsharp AS $$
     using var cmd = new Npgsql.NpgsqlCommand("SELECT count(*)::int FROM pg_temp.items WHERE \"Amount\" >= $1");
     cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, m);
@@ -37,6 +40,14 @@ CREATE FUNCTION pl_nullable(i int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETU
 CREATE FUNCTION pl_series(n int) RETURNS SETOF int STRICT LANGUAGE plpgsql AS $$
 BEGIN
     FOR i IN 1..n LOOP RETURN NEXT i; END LOOP;
+END $$;
+CREATE FUNCTION pl_pairs(n int) RETURNS TABLE(a int, b int) STRICT LANGUAGE plpgsql AS $$
+BEGIN
+    FOR i IN 1..n LOOP
+        a := i;
+        b := 2 * i;
+        RETURN NEXT;
+    END LOOP;
 END $$;
 CREATE FUNCTION pl_count(m int) RETURNS int STRICT LANGUAGE plpgsql AS $$
 DECLARE total int;
@@ -66,6 +77,8 @@ INSERT INTO cases VALUES
     ARRAY['bench_nullable(n)', 'pl_nullable(n)', 'n + 1']),
 ('series', 100000, 5000050000, 'SELECT sum(i) FROM %s i',
     ARRAY['bench_series(100000)', 'pl_series(100000)', 'generate_series(1,100000)']),
+('pairs', 100000, 15000150000, 'SELECT sum(a + b) FROM %s',
+    ARRAY['bench_pairs(100000)', 'pl_pairs(100000)', '(SELECT i AS a, 2 * i AS b FROM generate_series(1,100000) i) t']),
 ('spi_scalar', 5000, 27500, 'SELECT sum(%s) FROM generate_series(1,5000) i',
     ARRAY['bench_count(i % 10 + 1)', 'pl_count(i % 10 + 1)',
           '(SELECT count(*)::int FROM pg_temp.items WHERE "Amount" >= i % 10 + 1)']),
