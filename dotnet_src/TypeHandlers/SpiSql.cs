@@ -12,14 +12,19 @@ namespace PlDotNET.Handler;
 /// </summary>
 internal static class SpiSql
 {
-    public static IEnumerable<string> Statements(string sql, NpgsqlParameterCollection parameters)
+    public static bool CanExecuteDirectly(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql) || sql.Contains('\0'))
         {
             throw new ArgumentException("Expected nonempty SQL without NULs.");
         }
 
-        var text = new StringBuilder();
+        return sql.AsSpan().IndexOfAny('@', ';') < 0;
+    }
+
+    public static IEnumerable<string> Statements(string sql, NpgsqlParameterCollection parameters)
+    {
+        var text = new StringBuilder(sql.Length);
         int start = 0;
         for (int i = 0; i < sql.Length; i++)
         {

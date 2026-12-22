@@ -10,8 +10,11 @@ using PlDotNET.Common;
 namespace PlDotNET.Handler;
 
 /// <summary>Execute a disconnected Npgsql command on PostgreSQL's current backend.</summary>
-public static class Spi
+public static partial class Spi
 {
+    // Bound stack use even for SQL with many parameters or result columns.
+    private const int StackSlots = 16;
+
     [ThreadStatic]
     private static int depth;
 
@@ -59,7 +62,9 @@ public static class Spi
             throw new NotSupportedException("SPI requires a disconnected text command.");
         }
 
-        return new SpiDataReader(Execute(command.CommandText, command.Parameters));
+        var results = new List<Result>(1);
+        Execute(command.CommandText, command.Parameters, results);
+        return new SpiDataReader(results);
     }
 
     public static object? ExecuteScalar(NpgsqlCommand command)
@@ -68,13 +73,14 @@ public static class Spi
         return reader.Read() ? reader.GetValue(0) : null;
     }
 
-    internal static IEnumerable<Result> Execute(string sql, NpgsqlParameterCollection parameters)
+    internal static void Execute(string sql, NpgsqlParameterCollection parameters, List<Result> results)
     {
         ThrowIfCancellationRequested();
-        var types = new OID[parameters.Count];
-        var values = new IntPtr[parameters.Count];
-        var nulls = new byte[parameters.Count];
-        for (int i = 0; i < parameters.Count; i++)
+        int count = parameters.Count;
+        Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
+        Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
+        Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
+        for (int i = 0; i < count; i++)
         {
             var parameter = parameters[i];
             if (parameter.Direction != ParameterDirection.Input)
@@ -86,33 +92,36 @@ public static class Spi
             object? value = parameter.Value;
             bool isNull = value is null or DBNull;
             nulls[i] = (byte)(isNull ? 'n' : ' ');
-            if (!isNull)
-            {
-                values[i] = DatumConversion.OutputNullableValue(types[i], value!);
-            }
+            values[i] = isNull ? 0 : DatumConversion.OutputNullableValue(types[i], value!);
+        }
+
+        // A single positional command needs neither rewriting nor a SQL copy.
+        if (SpiSql.CanExecuteDirectly(sql))
+        {
+            results.Add(ExecuteStatement(sql, types, values, nulls));
+            return;
         }
 
         foreach (string statement in SpiSql.Statements(sql, parameters))
+            results.Add(ExecuteStatement(statement, types, values, nulls));
+    }
+
+    private static Result ExecuteStatement(string sql, ReadOnlySpan<OID> types,
+        ReadOnlySpan<nint> values, ReadOnlySpan<byte> nulls)
+    {
+        nint table = pldotnet_SPIExecute(sql, types.Length, types, values, nulls,
+            out ulong processed, out nint error);
+        ThrowIfError(error);
+        if (table == 0)
+            return new Result([], [], [], checked((long)processed));
+
+        try
         {
-            IntPtr table = pldotnet_SPIExecute(statement, types.Length, types, values, nulls, out ulong processed, out IntPtr error);
-            ThrowIfError(error);
-            if (table == IntPtr.Zero)
-            {
-                yield return new Result(Array.Empty<string>(), Array.Empty<OID>(), Array.Empty<object[]>(), checked((long)processed));
-                continue;
-            }
-
-            Result result;
-            try
-            {
-                result = ReadTable(table, checked((int)processed));
-            }
-            finally
-            {
-                pldotnet_FreeTable(table);
-            }
-
-            yield return result;
+            return ReadTable(table, checked((int)processed));
+        }
+        finally
+        {
+            pldotnet_FreeTable(table);
         }
     }
 
@@ -148,27 +157,30 @@ public static class Spi
     private static Result ReadTable(IntPtr table, int count)
     {
         int columns = pldotnet_GetTableColumnNumber(table);
-        var names = new IntPtr[columns];
+        Span<nint> pointers = columns <= StackSlots ? stackalloc nint[columns] : new nint[columns];
+        Span<byte> nulls = columns <= StackSlots ? stackalloc byte[columns] : new byte[columns];
         var types = new OID[columns];
-        var values = new IntPtr[columns];
-        var nulls = new byte[columns];
+        var names = new string[columns];
         var rows = new object[count][];
-        pldotnet_GetColProps(table, types, names);
+        pldotnet_GetColProps(table, types, pointers);
+        for (int col = 0; col < columns; col++)
+            names[col] = Marshal.PtrToStringUTF8(pointers[col])!;
 
+        // The names are now owned by the reader. Reuse the borrowed slots for Datums.
         for (int row = 0; row < count; row++)
         {
             if ((row & 255) == 0) ThrowIfCancellationRequested();
-            pldotnet_GetRow(table, row, values, nulls);
+            pldotnet_GetRow(table, row, pointers, nulls);
             rows[row] = new object[columns];
             for (int col = 0; col < columns; col++)
             {
                 rows[row][col] = nulls[col] != 0
                     ? DBNull.Value
-                    : DatumConversion.InputValue(values[col], types[col]);
+                    : DatumConversion.InputValue(pointers[col], types[col]);
             }
         }
 
-        return new Result(Array.ConvertAll(names, n => Marshal.PtrToStringUTF8(n)!), types, rows, 0);
+        return new Result(names, types, rows, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -193,13 +205,13 @@ public static class Spi
         }
     }
 
-    [DllImport("pldotnet")]
-    private static extern IntPtr pldotnet_SPIExecute(
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string sql,
+    [LibraryImport("pldotnet", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint pldotnet_SPIExecute(
+        string sql,
         int count,
-        OID[] types,
-        IntPtr[] values,
-        byte[] nulls,
+        ReadOnlySpan<OID> types,
+        ReadOnlySpan<nint> values,
+        ReadOnlySpan<byte> nulls,
         out ulong processed,
         out IntPtr error);
 
@@ -216,11 +228,11 @@ public static class Spi
     [DllImport("pldotnet")]
     private static extern int pldotnet_GetTableColumnNumber(IntPtr table);
 
-    [DllImport("pldotnet")]
-    private static extern void pldotnet_GetColProps(IntPtr table, [Out] OID[] types, [Out] IntPtr[] names);
+    [LibraryImport("pldotnet")]
+    private static partial void pldotnet_GetColProps(nint table, Span<OID> types, Span<nint> names);
 
-    [DllImport("pldotnet")]
-    private static extern void pldotnet_GetRow(IntPtr table, int row, [Out] IntPtr[] values, [Out] byte[] nulls);
+    [LibraryImport("pldotnet")]
+    private static partial void pldotnet_GetRow(nint table, int row, Span<nint> values, Span<byte> nulls);
 
     [DllImport("pldotnet")]
     private static extern void pldotnet_FreeTable(IntPtr table);

@@ -123,6 +123,35 @@ BEGIN
 END
 $test$;
 
+-- Exercise both sides of the SPI scratch-buffer limit, typed NULLs and
+-- column names after another command has used the same backend.
+DO $$
+    foreach (int width in new[] { 1, 16, 17 })
+    {
+        string columns = string.Join(", ", Enumerable.Range(1, width).Select(i => "$" + i + " AS c" + i));
+        using var cmd = new Npgsql.NpgsqlCommand("SELECT " + columns);
+        for (int i = 1; i <= width; i++)
+            cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, i == 1 ? DBNull.Value : (object)(-i));
+        using var reader = Spi.ExecuteReader(cmd);
+        using var other = new NpgsqlCommand("SELECT '@p;'::text; SELECT @p::int /* ; */");
+        other.Parameters.AddWithValue("p", NpgsqlDbType.Integer, 42);
+        using var nested = other.ExecuteReader();
+        if (!nested.Read() || nested.GetString(0) != "@p;" || !nested.NextResult()
+            || !nested.Read() || nested.GetInt32(0) != 42 || nested.NextResult())
+            throw new Exception("SQL parameter or statement splitting failed");
+        if (!reader.Read() || reader.FieldCount != width || !reader.IsDBNull(0)
+            || reader.GetName(width - 1) != "c" + width
+            || (width > 1 && reader.GetInt32(width - 1) != -width) || reader.Read())
+            throw new Exception("SPI did not preserve the buffered row");
+    }
+    foreach (string sql in new[] { " ", "SELECT 1\0", "SELECT @n;\0" })
+    {
+        using var invalid = new NpgsqlCommand(sql);
+        try { invalid.ExecuteScalar(); throw new Exception("invalid SQL accepted"); }
+        catch (ArgumentException) { }
+    }
+$$ LANGUAGE plcsharp;
+
 CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$
     return s;
 $$;

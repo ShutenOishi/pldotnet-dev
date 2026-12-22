@@ -87,12 +87,15 @@ public sealed class SpiBatch
 
     internal SpiBatch(SpiConnection connection) => this.connection = connection;
 
-    public List<NpgsqlBatchCommand> BatchCommands { get; } = new ();
+    public List<NpgsqlBatchCommand> BatchCommands { get; } = [];
 
     public SpiDataReader ExecuteReader()
     {
         this.connection.CheckOpen();
-        return new SpiDataReader(this.BatchCommands.SelectMany(cmd => Spi.Execute(cmd.CommandText, cmd.Parameters)));
+        var results = new List<Spi.Result>(BatchCommands.Count);
+        foreach (var cmd in BatchCommands)
+            Spi.Execute(cmd.CommandText, cmd.Parameters, results);
+        return new SpiDataReader(results);
     }
 }
 
@@ -178,10 +181,7 @@ public sealed class SpiDataReader : DbDataReader
     private int index;
     private int row = -1;
 
-    internal SpiDataReader(IEnumerable<Spi.Result> results)
-    {
-        this.results = results.ToList();
-    }
+    internal SpiDataReader(List<Spi.Result> results) => this.results = results;
 
     public override int FieldCount => this.index < this.results.Count ? this.Current.Names.Length : 0;
 
