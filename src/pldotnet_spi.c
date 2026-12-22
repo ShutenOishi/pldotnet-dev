@@ -235,6 +235,15 @@ int pldotnet_ManagedError(const char *state, const char *message) {
     return -1;
 }
 
+void pldotnet_CheckCompileResult(int result, const char *name) {
+    CHECK_FOR_INTERRUPTS();
+    /* Only -1 means the managed code supplied a fresh diagnostic. */
+    if (result != 0)
+        ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+                        errmsg("could not compile PL/C# function \"%s\"", name),
+                        result == -1 ? errdetail_internal("%s", failure_message) : 0));
+}
+
 void pldotnet_CheckManagedResult(int result) {
     bool cancelled = spi_cancelled;
 

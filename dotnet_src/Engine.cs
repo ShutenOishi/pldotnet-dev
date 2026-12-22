@@ -246,8 +246,9 @@ namespace PlDotNET
             }
             catch (Exception e)
             {
-                Elog.Warning($"PL/.NET compilation failed: {e.GetType().Name}: {e.Message}");
-                return 1;
+                // Report only after returning across the native boundary. The
+                // SQL error retains the compiler diagnostic even with warnings off.
+                return Spi.pldotnet_ManagedError("42P13", $"{e.GetType().Name}: {e.Message}");
             }
         }
 
@@ -362,11 +363,19 @@ namespace PlDotNET
         /// </returns>
         public static bool CheckSupportedTypes(uint returnTypeId, uint[] paramTypes)
         {
+            string? error = UnsupportedTypes(returnTypeId, paramTypes);
+            if (error == null) return true;
+            Elog.Warning(error);
+            return false;
+        }
+
+        private static string? UnsupportedTypes(uint returnTypeId, uint[] paramTypes)
+        {
             List<string> unsupportedTypes = new ();
 
             if ((OID)returnTypeId == OID.TRIGGEROID)
             {
-                return true;
+                return null;
             }
 
             if (!(DatumConversion.ArrayTypes.ContainsKey((OID)returnTypeId) || DatumConversion.SupportedTypesStr.ContainsKey((OID)returnTypeId)))
@@ -384,7 +393,7 @@ namespace PlDotNET
 
             if (unsupportedTypes.Count == 0)
             {
-                return true;
+                return null;
             }
 
             // Give a helpful error message
@@ -398,9 +407,7 @@ namespace PlDotNET
             }
 
             sb.AppendLine("Please contact Brick Abode to inquire about adding support. <winning@brickabode.com>");
-            Elog.Warning("\n" + sb.ToString());
-
-            return false;
+            return sb.ToString();
         }
 
         /// <summary>
@@ -512,11 +519,8 @@ namespace PlDotNET
             byte[] paramModeArray = paramModes == null ? [] : new ReadOnlySpan<byte>(paramModes, paramNameArray.Length).ToArray();
 
             // Check if PL.NET supports all the PostgreSQL types of the user function
-            if (!CheckSupportedTypes(returnTypeId, paramTypeArray))
-            {
-                Elog.Warning($"Unsupported return type: {returnTypeId}");
-                return 1;
-            }
+            if (UnsupportedTypes(returnTypeId, paramTypeArray) is string error)
+                throw new NotSupportedException(error);
 
             // Check if the user provides an assembly with the user function
             // The syntax for that is 'UserAssembly.dll:UserNamespace.UserClass!FunctionName'
@@ -531,34 +535,12 @@ namespace PlDotNET
             // the necessary template for it to be compiled. Alternatively,
             // if a DLL is passed, then pldotnet simply links to that DLL
             // and does not create a UserFunction.
-            string userFunctionCode = string.Empty, userHandlerCode = string.Empty;
-
-            try
-            {
-                var dcg = new CSharpCodeGenerator(
-                            funcName,
-                            returnTypeId,
-                            retset,
-                            is_trigger,
-                            paramNameArray,
-                            paramTypeArray,
-                            paramModeArray,
-                            num_output_values,
-                            funcBody,
-                            supportNullInput || Engine.AlwaysNullable);
-
-                // Create the UserFunction source code if the user does not provide an assembly
-                // If it is using an already built assembly, the source code is the assembly path in the required format
-                userFunctionCode = useUserAssembly ? funcBody : dcg.BuildUserFunctionSourceCode();
-
-                // Generate the UserHandler code
-                userHandlerCode = dcg.BuildUserHandlerSourceCode();
-            }
-            catch (Exception e)
-            {
-                Elog.Warning($"{e.GetType().Name}: {e.Message}");
-                return 1;
-            }
+            var dcg = new CSharpCodeGenerator(
+                funcName, returnTypeId, retset, is_trigger, paramNameArray,
+                paramTypeArray, paramModeArray, num_output_values, funcBody,
+                supportNullInput || Engine.AlwaysNullable);
+            string userFunctionCode = useUserAssembly ? funcBody : dcg.BuildUserFunctionSourceCode();
+            string userHandlerCode = dcg.BuildUserHandlerSourceCode();
 
             // Check if the user function exists in .NET context
             if (Engine.FuncBuiltCodeDict.TryGetValue(functionId, out CachedFunction cached))

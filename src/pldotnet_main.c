@@ -154,10 +154,9 @@ static bool pldotnet_GetSourceCode(
  * which is defined through the "declaration" argument.
  *
  * @param declaration The object that contains the user's function information.
- * @return true if the process succeeded.
- * @return false if the process failed.
+ * Raises a SQL error on failure after control returns to PostgreSQL.
  */
-static bool pldotnet_CompileUserFunction(
+static void pldotnet_CompileUserFunction(
     pldotnet_UserFunctionDeclaration *declaration, bool is_inline);
 
 /**
@@ -394,7 +393,8 @@ static bool try_warmup(Oid oid, const char *signature, bool runtime) {
             err->sqlerrcode == ERRCODE_ADMIN_SHUTDOWN)
             ReThrowError(err);
         ereport(WARNING, (errmsg("PL/C# warmup skipped %s: %s",
-                                 runtime ? "runtime" : "function", err->message)));
+                                 runtime ? "runtime" : "function", err->message),
+                          err->detail ? errdetail_internal("%s", err->detail) : 0));
         FreeErrorData(err);
     }
     PG_END_TRY();
@@ -1014,11 +1014,7 @@ static bool pldotnet_BuildFunctionDecl(
         return false;
     }
 
-    if (!pldotnet_CompileUserFunction(function_decl, is_inline))
-        ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
-                        errmsg("could not compile PL/C# function \"%s\"",
-                               NameStr(function_decl->func_name))));
-
+    pldotnet_CompileUserFunction(function_decl, is_inline);
     return true;
 }
 
@@ -1104,7 +1100,7 @@ static inline void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc) {
     ReleaseSysCache(proc);
 }
 
-static bool pldotnet_CompileUserFunction(
+static void pldotnet_CompileUserFunction(
     pldotnet_UserFunctionDeclaration *declaration, bool is_inline) {
     // Our C# code understands "num_output_values == 0"
     int num_output_values = (int)declaration->num_output_values;
@@ -1119,8 +1115,7 @@ static bool pldotnet_CompileUserFunction(
         (void *)declaration->func_body, declaration->support_null_input,
         pldotnet_assembly_cache && !is_inline ? pldotnet_HostString(DataDir) : NULL);
 
-    CHECK_FOR_INTERRUPTS();
-    return 0 == should_be_zero;
+    pldotnet_CheckCompileResult(should_be_zero, NameStr(declaration->func_name));
 }
 
 static const char *pldotnet_GetFunctionBody(HeapTuple proc,

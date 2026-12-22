@@ -327,3 +327,32 @@ DO $$
         throw new Exception("empty batch");
 $$ LANGUAGE plcsharp;
 ROLLBACK;
+
+-- Drivers can suppress warnings. Compilation diagnostics must travel with
+-- SQLSTATE 42P13, including when a different failure preceded this one.
+BEGIN;
+SET LOCAL client_min_messages = error;
+DO $test$
+DECLARE detail text;
+BEGIN
+    BEGIN
+        CREATE FUNCTION bad_cs() RETURNS int LANGUAGE plcsharp AS 'return missing_name;';
+        RAISE EXCEPTION 'invalid C# accepted';
+    EXCEPTION WHEN invalid_function_definition THEN
+        GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+        IF SQLERRM NOT LIKE '%bad_cs%' OR detail NOT LIKE '%function.cs(1,%CS0103%missing_name%' THEN
+            RAISE;
+        END IF;
+    END;
+    BEGIN
+        CREATE FUNCTION bad_param(v numeric) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'unsupported parameter accepted';
+    EXCEPTION WHEN invalid_function_definition THEN
+        GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+        IF SQLERRM NOT LIKE '%bad_param%' OR detail NOT LIKE '%NUMERICOID%' OR detail LIKE '%missing_name%' THEN
+            RAISE;
+        END IF;
+    END;
+END
+$test$;
+ROLLBACK;

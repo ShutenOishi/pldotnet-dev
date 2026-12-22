@@ -51,5 +51,6 @@ extern int pldotnet_max_spi_rows;
 extern PGDLLEXPORT bool pldotnet_CancelPending(void);
 extern PGDLLEXPORT int pldotnet_ManagedError(const char *state, const char *message);
 extern void pldotnet_CheckManagedResult(int result);
+extern void pldotnet_CheckCompileResult(int result, const char *name);
 
 #endif

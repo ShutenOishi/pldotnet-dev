@@ -32,7 +32,7 @@ SELECT pldotnet.plcsharp_warmup_all();
 
 The hook scans PL/C# functions in OID order, including overloads. It excludes procedures, non-superuser owners, inaccessible schemas and functions the caller cannot execute. A NULL schema selects the whole database. A nonexistent schema name fails during conversion to `regnamespace`. No target function is invoked. As with an explicit list, preparing a wrapper may load a DLL. Use only reviewed code.
 
-The return value counts successful preparations, including cache hits. Empty selections return zero. The hook sends groups of at most 64 entries through the existing warmup API. A bad definition or full backend cache generates a warning per skipped target. Check the warnings and cache limit when the count is smaller than expected. Login preload still uses an explicit list.
+The return value counts successful preparations, including cache hits. Empty selections return zero. The hook sends groups of at most 64 entries through the existing warmup API. A bad definition or full backend cache generates a warning per skipped target. Check the warnings and cache limit when the count is smaller than expected. A compilation warning includes the diagnostic in its PostgreSQL `DETAIL` field. In psql use `\set VERBOSITY default` to see details. Login preload still uses an explicit list.
 
 Both hooks run as the caller and have public execution revoked. To allow a pool role to use bulk warmup, grant access to both.
 
