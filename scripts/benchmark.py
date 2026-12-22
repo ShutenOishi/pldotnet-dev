@@ -12,8 +12,8 @@ import platform
 import shutil
 from statistics import median
 import subprocess
-import tempfile
 import time
+import uuid
 
 
 def psql(*args):
@@ -36,12 +36,17 @@ def rename(source, target):
 
 def cold(installed):
     # Use real publishes of both kinds, without changing the framework's JIT settings.
-    scratch = Path(tempfile.mkdtemp(dir=installed.parent))
+    # Inherit the installation ACL. A private temp directory can exclude the
+    # restricted Windows token that pg_ctl uses to run the backend.
+    scratch = installed.parent / f"bench-{uuid.uuid4().hex}"
+    scratch.mkdir()
     il, saved = scratch / "il", scratch / "r2r"
     rid = "win-x64" if os.name == "nt" else "linux-x64"
     subprocess.run(["dotnet", "publish", "dotnet_src/PlDotNET.csproj", "-c", "Release",
                     "-f", installed.name, "-r", rid, "--no-self-contained", "-m:1",
-                    "-p:PublishReadyToRun=false", "-o", il], check=True)
+                    "-p:PublishReadyToRun=false", "-o", scratch / "publish"], check=True)
+    # Copy as installed files, without inheriting private NuGet cache modes.
+    shutil.copytree(scratch / "publish", il, copy_function=shutil.copyfile)
     # The CTE forces evaluation before clock_timestamp(). Include planning, CLR
     # startup and Roslyn, excluding connection setup and client process startup.
     query = """WITH result AS MATERIALIZED (SELECT bench_scalar(41) AS value)
@@ -54,6 +59,7 @@ def cold(installed):
             try:
                 if image == "il":
                     rename(il, installed)
+                print(f"Cold start {r}, {image}", flush=True)
                 value, elapsed = psql("-c", query).split("|")
                 if value != "42":
                     raise ValueError(f"Cold start returned {value}")
@@ -120,7 +126,7 @@ def markdown(info, medians):
             def fmt(key, digits):
                 return f"{row[key]:,.{digits}f}" if row.get(key) is not None else "–"
             yield (f"| {name} | {kind} | {row['rounds']} | {row['operations']} | {fmt('ms', 3)} | "
-                   f"{fmt('ops_s', 0)} | {fmt('bytes_op', 4)} | {fmt('vs_plpgsql', 2)} | {fmt('vs_sql', 2)} |")
+                   f"{fmt('ops_s', 2)} | {fmt('bytes_op', 4)} | {fmt('vs_plpgsql', 2)} | {fmt('vs_sql', 2)} |")
 
 
 def main():
