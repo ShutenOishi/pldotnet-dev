@@ -78,6 +78,12 @@ INSERT INTO cases
 SELECT 'text_utf8', operations, expected, query, ARRAY['bench_text_utf8(t)', variants[2], variants[3]]
 FROM cases WHERE workload = 'text' AND to_regprocedure('bench_text_utf8(text)') IS NOT NULL;
 
+INSERT INTO cases
+SELECT workload || '_positional', operations, expected, query,
+       ARRAY[replace(variants[1], 'bench_', 'bench_positional_'), variants[2], variants[3]]
+FROM cases WHERE workload IN ('spi_scalar','spi_reader')
+    AND to_regprocedure('bench_positional_count(integer)') IS NOT NULL;
+
 CREATE TEMP TABLE samples (workload text, implementation text, round int, operations int,
                            elapsed_ms numeric, bytes bigint, checksum bigint);
 DO $$

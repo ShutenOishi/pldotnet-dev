@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Runtime.InteropServices;
 using Npgsql;
+using NpgsqlTypes;
 using PlDotNET.Common;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("PlDotNET")]
@@ -63,6 +64,47 @@ public static partial class Spi
         }
     }
 
+    /// <summary>Run one positional statement with typed $1, $2, ... values.</summary>
+    public static SpiDataReader ExecuteReader(string sql,
+        params ReadOnlySpan<(NpgsqlDbType Type, object? Value)> parameters)
+    {
+        int count = parameters.Length;
+        Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
+        Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
+        Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
+        BindPositional(sql, parameters, types, values, nulls);
+        return new SpiDataReader([ExecuteStatement(sql, types, values, nulls)]);
+    }
+
+    /// <summary>Run one positional statement and return its first value, or null for no rows.</summary>
+    public static object? ExecuteScalar(string sql,
+        params ReadOnlySpan<(NpgsqlDbType Type, object? Value)> parameters)
+    {
+        int count = parameters.Length;
+        Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
+        Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
+        Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
+        BindPositional(sql, parameters, types, values, nulls);
+        return ExecuteScalarCore(sql, types, values, nulls);
+    }
+
+    private static void BindPositional(string sql, ReadOnlySpan<(NpgsqlDbType Type, object? Value)> parameters,
+        Span<OID> types, Span<nint> values, Span<byte> nulls)
+    {
+        ThrowIfCancellationRequested();
+        if (!SpiSql.CanExecuteDirectly(sql))
+            throw new ArgumentException("Use an NpgsqlCommand for SQL containing @ or ;. Bind positional values with $1, $2, ...", nameof(sql));
+
+        for (int i = 0; i < parameters.Length; ++i)
+        {
+            var (type, value) = parameters[i];
+            types[i] = (OID)NpgsqlHelper.FindOid(type);
+            bool isNull = value is null or DBNull;
+            nulls[i] = (byte)(isNull ? 'n' : ' ');
+            values[i] = isNull ? 0 : DatumConversion.OutputNullableValue(types[i], value!);
+        }
+    }
+
     public static SpiDataReader ExecuteReader(NpgsqlCommand command)
     {
         Validate(command);
@@ -87,7 +129,13 @@ public static partial class Spi
         Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
         Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
         Bind(command.Parameters, types, values, nulls);
-        nint table = pldotnet_SPIExecute(command.CommandText, count, types, values, nulls,
+        return ExecuteScalarCore(command.CommandText, types, values, nulls);
+    }
+
+    private static object? ExecuteScalarCore(string sql, ReadOnlySpan<OID> types,
+        ReadOnlySpan<nint> values, ReadOnlySpan<byte> nulls)
+    {
+        nint table = pldotnet_SPIExecute(sql, types.Length, types, values, nulls,
             out ulong processed, out nint error);
         ThrowIfError(error);
         if (table == 0) return null;

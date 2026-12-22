@@ -1,5 +1,31 @@
 # PL/C# measurements and engineering decisions
 
+## Positional SPI calls
+
+### Starting point
+
+[Paired CI run 51186515635](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51186515635) measured `47b152b` and then `118eb4a` on each runner. Values below are reference → candidate medians for 5,000 disconnected command calls, nine rounds per build. The reader saved 168 managed bytes per call on all four jobs. Count allocation stayed flat. Windows controls also moved considerably. For example, the .NET 11 PL/pgSQL reader fell from 18.16 to 16.20 ms.
+
+| Runner | Count ms | Count / PL/pgSQL | Reader ms | Reader / PL/pgSQL |
+| --- | ---: | ---: | ---: | ---: |
+| Windows .NET 11 | 21.99 → 19.36 | 1.22× → 1.21× | 19.38 → 17.35 | 1.07× → 1.07× |
+| Windows .NET 10 | 31.98 → 28.37 | 1.24× → 1.22× | 29.45 → 24.52 | 1.11× → 1.02× |
+| Linux .NET 11 | 20.08 → 19.50 | 1.32× → 1.25× | 17.26 → 16.50 | 1.12× → 1.08× |
+| Linux .NET 10 | 20.17 → 19.40 | 1.32× → 1.27× | 17.87 → 16.40 | 1.14× → 1.07× |
+
+A fresh instrumented build of `47b152b` on local Ubuntu x64, PG19.0 and .NET 11.0.0 measured about 0.10 µs for parameter binding with cancellation, 0.22 µs checking plan settings, 0.06 µs finding the plan and 0.19/0.58 µs entering/leaving the subtransaction. Copying the reader averaged about 0.42 µs per call including 0.10 µs for batched deformation. These are approximate medians of the last five 5,000-call averages. A clock read cost about 0.05 µs. Execution dominated at about 6.7 µs for counts and 4.9 µs for reads. SELECT recovery still needs the subtransaction.
+
+### Binding without creating a command
+
+The [positional overloads](windows-support.md#in-process-sql) accept typed tuples and use the same execution path, plan policy and result conversion. The original `spi_scalar` and `spi_reader` workloads still build a fresh command. Their `_positional` counterparts bind the same values without a command or parameter collection. All four ran together on the same table in each of three new local backends with .NET 11.0.0 ReadyToRun. Each median covers 27 checked [warm batches](../tests/performance/warm.sql) of 5,000 calls.
+
+| Command → positional | PL/C# ms | PL/pgSQL ms | SQL ms | Managed bytes/call |
+| --- | ---: | ---: | ---: | ---: |
+| Count | 63.74 → 50.55 | 39.97 → 47.39 | 14.26 → 14.00 | 592 → 48 |
+| Reader | 50.20 → 46.73 | 37.99 → 37.46 | 14.07 → 13.95 | 1,032 → 488 |
+
+Both operations saved 544 bytes per call. Some rounds exceeded 280 ms and the count direction reversed in one backend. Use the allocation difference as the repeatable result. These timings do not establish a throughput gain or predict the effect on EF, which still uses the command adapter.
+
 ## UTF-8 span echo
 
 [The new opt-in mapping](deployment.md#utf-8-text-spans) and the regular string mapping ran in the same backend on the same table, with one warmup and nine checked rounds per backend. Three fresh local Ubuntu x64 PG19.0 backends used .NET 11.0.0 ReadyToRun. Each sample echoes 100,000 256-byte ASCII values and sums their lengths to 25,600,000. Run [scalars.sql](../tests/performance/scalars.sql) before [warm.sql](../tests/performance/warm.sql). Both workloads appear in candidate CI results. Older reference builds only have the string workload.

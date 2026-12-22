@@ -79,7 +79,19 @@ Stage files as an administrator. Stop the server before replacing the native mod
 
 ## In-process SQL
 
-Pass a disconnected Npgsql command to the adapter for a query in the caller's session.
+For a single statement in the caller's session, bind positional values directly. Each pair supplies the PostgreSQL type and value for one placeholder in order. Bind data separately, including text containing SQL punctuation. Never interpolate user values into the SQL string.
+
+```sql
+CREATE FUNCTION add_numbers(a int, b int) RETURNS int AS $$
+    return (int)Spi.ExecuteScalar("SELECT $1 + $2",
+        (NpgsqlDbType.Integer, a), (NpgsqlDbType.Integer, b))!;
+$$ LANGUAGE plcsharp STRICT;
+SELECT add_numbers(40, 2);
+```
+
+Use `using var rows = Spi.ExecuteReader("SELECT $1 AS label", (NpgsqlDbType.Text, label));` for a buffered reader. Supply `null` or `DBNull.Value` for a typed SQL NULL. A scalar returns `null` for no rows and `DBNull.Value` for a SQL NULL. These overloads accept SQL without `@` or `;`, even inside quotes. Omit the trailing semicolon. Values can contain either character. The statement still has the usual row cap and rollback behavior.
+
+For named parameters, multiple statements or SQL containing either character, pass a disconnected Npgsql command to the adapter.
 
 ```sql
 CREATE FUNCTION plus_one(n int) RETURNS int AS $$

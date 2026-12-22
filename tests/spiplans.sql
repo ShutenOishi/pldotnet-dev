@@ -127,3 +127,36 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+-- Bind explicit values without a command object. Keep the same statement
+-- rollback, result buffering, row cap and parameter OID rules on this path.
+BEGIN;
+CREATE TEMP TABLE direct_spi (id integer PRIMARY KEY);
+SET LOCAL pldotnet.max_spi_rows = 2;
+DO $$
+    const string label = "日本語; @p ' $2";
+    if (!Equals(Spi.ExecuteScalar("SELECT $1 || $2", (NpgsqlDbType.Text, label), (NpgsqlDbType.Text, "!")), label + "!")
+        || Spi.ExecuteScalar("SELECT $1", (NpgsqlDbType.Integer, null)) != DBNull.Value
+        || Spi.ExecuteScalar("SELECT $1", (NpgsqlDbType.Text, DBNull.Value)) != DBNull.Value
+        || !Equals(Spi.ExecuteScalar("SELECT $1", (NpgsqlDbType.Bigint, -4L)), -4L)
+        || Spi.ExecuteScalar("SELECT 1 WHERE false") != null)
+        throw new Exception("typed positional SPI parameters");
+
+    using var rows = Spi.ExecuteReader("SELECT i, i + $1 FROM generate_series(1,2) i", (NpgsqlDbType.Integer, 40));
+    try {
+        Spi.ExecuteScalar("INSERT INTO direct_spi SELECT generate_series(1,3) RETURNING id");
+        throw new Exception("missing positional SPI row limit");
+    } catch (PostgresException e) when (e.SqlState == "54000") { }
+    if (!Equals(Spi.ExecuteScalar("SELECT count(*) FROM direct_spi"), 0L) ||
+        !rows.Read() || rows.GetInt32(1) != 41 || !rows.Read() || rows.GetInt32(1) != 42 || rows.Read())
+        throw new Exception("positional SPI rollback or reader lifetime");
+
+    var args = Enumerable.Range(1,17).Select(i => (NpgsqlDbType.Integer, (object?)i)).ToArray();
+    if (!Equals(Spi.ExecuteScalar("SELECT $17 - $1", args), 16)) throw new Exception("wide positional SPI");
+    foreach (string sql in new[] { " ", "SELECT 1\0", "SELECT @p", "SELECT 1; SELECT 2" })
+    {
+        try { Spi.ExecuteScalar(sql); throw new Exception("accepted invalid positional SQL"); }
+        catch (ArgumentException) { }
+    }
+$$ LANGUAGE plcsharp;
+ROLLBACK;
