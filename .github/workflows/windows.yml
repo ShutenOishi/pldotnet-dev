@@ -12,7 +12,7 @@ jobs:
   verify:
     name: ${{ matrix.os }} / PG19 / .NET ${{ matrix.runtime }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -36,17 +36,17 @@ jobs:
         shell: pwsh
         timeout-minutes: 12
         run: ./scripts/windows-ci.ps1 -Phase Build -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet"
-      - name: Test Windows PG19
+      - name: Test and benchmark Windows PG19
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/windows-ci.ps1 -Phase Test -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet"
-      - name: Build and test Linux PG19
+      - name: Build, test and benchmark Linux PG19
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bison flex libxml2-dev libicu-dev zlib1g-dev
           ./scripts/linux-ci.sh
-      - name: Preserve build, cluster and test logs
+      - name: Preserve benchmarks, packages and logs
         if: always()
         uses: actions/upload-artifact@v7
         with:

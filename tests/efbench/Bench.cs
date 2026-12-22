@@ -37,11 +37,16 @@ public static class Run
         int Query(int min) => compiled ? Count(db, min) : db.Set<Item>().Count(i => i.Amount >= min);
         if (Query(1) != 10) throw new Exception("count mismatch");
         double first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        // Exercise the parameterized shape and tiered code before timing.
+        for (int i = 0; i < 50; i++)
+            if (Query(i % 10 + 1) != 10 - i % 10) throw new Exception("warmup mismatch");
         int sum = 0;
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
         start = Stopwatch.GetTimestamp();
         for (int i = 0; i < 500; i++) sum += Query(i % 10 + 1);
         double warm = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
         if (sum != 2750) throw new Exception("parameter mismatch");
-        return FormattableString.Invariant($"model={db.Model.GetType().Name} compiled={compiled} first_ms={first:f2} warm500_ms={warm:f2} sum={sum}");
+        return FormattableString.Invariant($"model={db.Model.GetType().Name} compiled={compiled} first_ms={first:f2} warm500_ms={warm:f3} warm_bytes={allocated} sum={sum}");
     }
 }

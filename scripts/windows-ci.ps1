@@ -92,6 +92,7 @@ function Test-Extension {
         $env:PGUSER = 'postgres'
         $env:PGDATABASE = 'postgres'
         Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime, '--xunit')
+        Invoke-Logged 'benchmarks' 'python.exe' @('scripts/benchmark.py', "$pg\lib\pldotnet-managed", $Runtime)
     }
     finally {
         if (Test-Path "$data\postmaster.pid") {
