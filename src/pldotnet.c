@@ -26,6 +26,9 @@ PG_MODULE_MAGIC;
 PGDLLEXPORT void _PG_init(void);
 
 void _PG_init(void) {
+    DefineCustomIntVariable("pldotnet.max_spi_plans",
+        "Maximum kept SPI plans per backend. Zero disables reuse.", NULL,
+        &pldotnet_max_spi_plans, 32, 0, PLDOTNET_PLAN_LIMIT, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("pldotnet.max_spi_rows",
         "Maximum rows buffered per SPI statement.", NULL, &pldotnet_max_spi_rows,
         100000, 1, 10000000, PGC_SUSET, 0, NULL, NULL, NULL);

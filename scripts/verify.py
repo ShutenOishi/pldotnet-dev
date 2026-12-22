@@ -48,6 +48,7 @@ subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-f", "tests/warmup.sql
                     "public.missing();public.warm_invalid();public.warm_throw()"})
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")
+psql("-f", "tests/spiplans.sql")
 psql("-f", "tests/privileges.sql")
 psql("-f", "tests/resources.sql")
 results_table = """CREATE TABLE automated_test_results

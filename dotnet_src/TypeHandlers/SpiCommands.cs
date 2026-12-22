@@ -158,8 +158,10 @@ public sealed class SpiCommand(string sql, SpiConnection? connection = null) : D
 
     public override object? ExecuteScalar()
     {
-        using var reader = ExecuteReader();
-        return reader.Read() ? reader.GetValue(0) : null;
+        owner?.CheckOpen();
+        if (CommandType != CommandType.Text)
+            throw new NotSupportedException($"SPI does not implement {CommandType}.");
+        return Spi.ExecuteScalar(command);
     }
 
     public override int ExecuteNonQuery()

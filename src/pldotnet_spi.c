@@ -24,13 +24,183 @@
 #include "pldotnet_spi.h"
 
 #include <access/htup_details.h>
+#include <ctype.h>
 #include <access/xact.h>
 #include <miscadmin.h>
 #include <mb/pg_wchar.h>
+#include <utils/guc_tables.h>
+#include <utils/inval.h>
+#include <utils/syscache.h>
 #include <utils/memutils.h>
 #include <utils/resowner.h>
 
 int pldotnet_max_spi_rows;
+
+/* Backend-private kept plans. Never keep arguments, snapshots or tuples. */
+#define MAX_PLAN_ARGS 64
+#define MAX_PLAN_SQL 8192
+typedef struct SpiPlan {
+    SPIPlanPtr plan;
+    char *sql;
+    int nargs;
+    Oid types[MAX_PLAN_ARGS];
+    uint64 last_use;
+} SpiPlan;
+
+static SpiPlan plans[PLDOTNET_PLAN_LIMIT];
+static int plan_capacity;
+static uint64 plan_clock;
+static bool plan_busy;
+static bool invalidate_plans;
+int pldotnet_max_spi_plans;
+
+/* PostgreSQL revalidates a kept plan against its dependencies, search path
+ * and RLS. Also refresh on new objects shadowing existing names, and on
+ * changes to planning settings that don't invalidate a generic plan. */
+typedef struct PlanSetting {
+    struct config_generic *guc;
+    union config_var_val value;
+} PlanSetting;
+
+static PlanSetting *settings;
+static int setting_count;
+static Oid plan_role;
+static int plan_security;
+
+static void relation_changed(Datum arg, Oid relid) {
+    invalidate_plans = true;
+}
+
+static void function_changed(Datum arg, SysCacheIdentifier cache, uint32 hash) {
+    invalidate_plans = true;
+}
+
+static void init_settings(void) {
+    int n;
+    struct config_generic **all = get_guc_variables(&n);
+
+    settings = MemoryContextAllocZero(TopMemoryContext, sizeof(PlanSetting) * n);
+    for (int i = 0; i < n; ++i) {
+        struct config_generic *g = all[i];
+
+        /* Only retain stable built-in GUC pointers, never placeholders. */
+        if (strchr(g->name, '.')) continue;
+        if ((g->flags & GUC_EXPLAIN) ||
+            (g->group >= QUERY_TUNING_METHOD && g->group <= QUERY_TUNING_OTHER) ||
+            g->group == CLIENT_CONN_LOCALE || g->group == COMPAT_OPTIONS_PREVIOUS ||
+            g->group == COMPAT_OPTIONS_OTHER || !strcmp(g->name, "row_security") ||
+            !strcmp(g->name, "work_mem") || !strcmp(g->name, "hash_mem_multiplier") ||
+            !strcmp(g->name, "max_parallel_workers_per_gather"))
+            settings[setting_count++].guc = g;
+    }
+    pfree(all);
+    CacheRegisterRelcacheCallback(relation_changed, (Datum)0);
+    CacheRegisterSyscacheCallback(PROCOID, function_changed, (Datum)0);
+}
+
+static void check_plan_context(void) {
+    Oid role;
+    int security;
+
+    if (!settings) init_settings();
+    GetUserIdAndSecContext(&role, &security);
+    if (role != plan_role || security != plan_security ||
+        plan_capacity != pldotnet_max_spi_plans)
+        invalidate_plans = true;
+    for (int i = 0; i < setting_count; ++i) {
+        struct config_generic *g = settings[i].guc;
+        union config_var_val *v = &settings[i].value;
+
+        switch (g->vartype) {
+            case PGC_BOOL:
+                if (v->boolval != *g->_bool.variable) invalidate_plans = true;
+                v->boolval = *g->_bool.variable;
+                break;
+            case PGC_INT:
+                if (v->intval != *g->_int.variable) invalidate_plans = true;
+                v->intval = *g->_int.variable;
+                break;
+            case PGC_ENUM:
+                if (v->enumval != *g->_enum.variable) invalidate_plans = true;
+                v->enumval = *g->_enum.variable;
+                break;
+            case PGC_REAL:
+                if (v->realval != *g->_real.variable) invalidate_plans = true;
+                v->realval = *g->_real.variable;
+                break;
+            case PGC_STRING: {
+                const char *s = *g->_string.variable;
+
+                if (!s) s = "";
+                if (!v->stringval || strcmp(v->stringval, s)) {
+                    char *copy = MemoryContextStrdup(TopMemoryContext, s);
+                    invalidate_plans = true;
+                    if (v->stringval) pfree(v->stringval);
+                    v->stringval = copy;
+                }
+                break;
+            }
+        }
+    }
+    if (!invalidate_plans) return;
+    for (int i = 0; i < plan_capacity; ++i) {
+        if (plans[i].plan) SPI_freeplan(plans[i].plan);
+        if (plans[i].sql) pfree(plans[i].sql);
+        plans[i] = (SpiPlan){0};
+    }
+    plan_capacity = pldotnet_max_spi_plans;
+    plan_role = role;
+    plan_security = security;
+    invalidate_plans = false;
+}
+
+/* Keep utility commands and string literals on the one-shot path. For
+ * example, a timestamp literal 'now' must not freeze at prepare time. */
+static bool cacheable_statement(const char *sql, int count) {
+    const char *s = sql + strspn(sql, " \t\r\n");
+
+    if (count > MAX_PLAN_ARGS || strlen(sql) > MAX_PLAN_SQL) return false;
+    if (!((pg_strncasecmp(s, "select", 6) == 0 ||
+           pg_strncasecmp(s, "insert", 6) == 0 ||
+           pg_strncasecmp(s, "update", 6) == 0 ||
+           pg_strncasecmp(s, "delete", 6) == 0) && s[6] && strchr(" \t\r\n", s[6])))
+        return false;
+    for (; *s; ++s) {
+        if (*s == '\'' || *s == ';' || (*s == '$' && !isdigit((unsigned char)s[1])))
+            return false;
+    }
+    return true;
+}
+
+static SPIPlanPtr cached_plan(const char *sql, int count, Oid *types) {
+    SpiPlan *slot = &plans[0];
+    SPIPlanPtr plan;
+
+    for (int i = 0; i < plan_capacity; ++i) {
+        SpiPlan *entry = &plans[i];
+
+        if (entry->plan && entry->nargs == count && strcmp(entry->sql, sql) == 0 &&
+            (!count || memcmp(entry->types, types, count * sizeof(Oid)) == 0)) {
+            entry->last_use = ++plan_clock;
+            return entry->plan;
+        }
+        if (entry->last_use < slot->last_use) slot = entry;
+    }
+
+    plan = SPI_prepare(sql, count, types);
+    if (!plan) elog(ERROR, "SPI_prepare: %s", SPI_result_code_string(SPI_result));
+    if (slot->plan) SPI_freeplan(slot->plan);
+    if (slot->sql) pfree(slot->sql);
+    *slot = (SpiPlan){0};
+    slot->sql = MemoryContextStrdup(TopMemoryContext, sql);
+    if (SPI_keepplan(plan) != 0) elog(ERROR, "SPI_keepplan failed");
+    slot->plan = plan;
+    slot->nargs = count;
+    if (count) memcpy(slot->types, types, count * sizeof(Oid));
+    slot->last_use = ++plan_clock;
+    return plan;
+}
+
 
 /* Only used on the backend thread. A managed failure is consumed immediately
  * after the delegate returns, never by calling ereport across managed frames. */
@@ -77,6 +247,7 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
     SPITupleTable *volatile table = NULL;
     int nesting = GetCurrentTransactionNestLevel();
     long limit = pldotnet_max_spi_rows;
+    bool nested = plan_busy;
 
     *error = NULL;
     *processed = 0;
@@ -85,10 +256,18 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
         int rc;
 
         BeginInternalSubTransaction(NULL);
-        rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
+        /* Re-entrant callers must not free or replace an outer active plan.
+         * Guard preparation too, since parse analysis can run user code. */
+        plan_busy = true;
+        if (!nested && (pldotnet_max_spi_plans || plan_capacity))
+            check_plan_context();
+        if (!nested && plan_capacity && cacheable_statement(sql, count))
+            rc = SPI_execute_plan(cached_plan(sql, count, types), values, nulls, false, limit + 1);
+        else
+            rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
 
         if (rc < 0)
-            elog(ERROR, "SPI_execute_with_args: %s", SPI_result_code_string(rc));
+            elog(ERROR, "SPI execution failed: %s", SPI_result_code_string(rc));
         if (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit)
             ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
                             errmsg("SPI result exceeds pldotnet.max_spi_rows (%ld)", limit)));
@@ -110,6 +289,7 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
     PG_END_TRY();
     MemoryContextSwitchTo(caller);
     CurrentResourceOwner = owner;
+    plan_busy = nested;
     return table;
 }
 

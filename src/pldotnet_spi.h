@@ -43,6 +43,8 @@ extern PGDLLEXPORT void pldotnet_FreeTable(SPITupleTable *table);
 extern PGDLLEXPORT void *pldotnet_SPIBeginSave(ErrorData **error);
 extern PGDLLEXPORT void pldotnet_SPIEndSave(void *token, bool success, ErrorData **error);
 
+#define PLDOTNET_PLAN_LIMIT 128
+extern int pldotnet_max_spi_plans;
 extern int pldotnet_max_spi_rows;
 extern PGDLLEXPORT bool pldotnet_CancelPending(void);
 extern PGDLLEXPORT int pldotnet_ManagedError(const char *state, const char *message);

@@ -1,0 +1,79 @@
+-- Exercise kept and one-shot statements in the same backend.
+BEGIN;
+SET LOCAL pldotnet.max_spi_plans = 1;
+CREATE SCHEMA plan_a;
+CREATE SCHEMA plan_b;
+CREATE TABLE plan_a.items (v int);
+CREATE TABLE plan_b.items (v int);
+INSERT INTO plan_a.items VALUES (10), (12);
+INSERT INTO plan_b.items VALUES (20);
+CREATE FUNCTION public.plan_sum(i int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    using var c = new NpgsqlCommand("SELECT sum(v)::int + $1 FROM items");
+    c.Parameters.AddWithValue(NpgsqlDbType.Integer, i);
+    return (int)c.ExecuteScalar()!;
+$$;
+CREATE FUNCTION public.plan_nested(i int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    using var c = new NpgsqlCommand("SELECT public.plan_sum($1)");
+    c.Parameters.AddWithValue(NpgsqlDbType.Integer, i);
+    return (int)c.ExecuteScalar()!;
+$$;
+CREATE FUNCTION public.plan_null() RETURNS int LANGUAGE plcsharp AS $$
+    using var c = new NpgsqlCommand("SELECT CASE WHEN $1 = NULL THEN 1 ELSE 0 END");
+    c.Parameters.AddWithValue(NpgsqlDbType.Integer, DBNull.Value);
+    return (int)c.ExecuteScalar()!;
+$$;
+SET LOCAL search_path = plan_a, public;
+DO $test$
+BEGIN
+    IF plan_sum(20) <> 42 OR plan_sum(10) <> 32 OR plan_nested(1) <> 23 OR plan_nested(2) <> 24 THEN
+        RAISE EXCEPTION 'bind or recursive SPI failed';
+    END IF;
+    SET LOCAL search_path = plan_b, public;
+    IF plan_sum(1) <> 21 THEN RAISE EXCEPTION 'search path'; END IF;
+    DROP TABLE plan_b.items;
+    CREATE TABLE plan_b.items (v bigint);
+    INSERT INTO plan_b.items VALUES (30);
+    IF plan_sum(1) <> 31 THEN RAISE EXCEPTION 'DDL revalidation'; END IF;
+    BEGIN
+        DROP TABLE plan_b.items;
+        PERFORM plan_sum(1);
+        RAISE EXCEPTION 'bad cached relation';
+    EXCEPTION WHEN undefined_table THEN NULL;
+    END;
+    IF plan_sum(2) <> 32 THEN RAISE EXCEPTION 'after rollback'; END IF;
+    SET LOCAL transform_null_equals = off;
+    IF plan_null() <> 0 THEN RAISE EXCEPTION 'NULL before GUC change'; END IF;
+    SET LOCAL transform_null_equals = on;
+    IF plan_null() <> 1 THEN RAISE EXCEPTION 'parse GUC change'; END IF;
+    SET LOCAL plan_cache_mode = force_generic_plan;
+    IF plan_sum(3) <> 33 THEN RAISE EXCEPTION 'generic plan'; END IF;
+END
+$test$;
+
+CREATE ROLE plan_reader NOLOGIN;
+GRANT USAGE ON SCHEMA plan_b TO plan_reader;
+GRANT SELECT ON plan_b.items TO plan_reader;
+ALTER TABLE plan_b.items ENABLE ROW LEVEL SECURITY;
+INSERT INTO plan_b.items VALUES (40);
+CREATE POLICY plan_policy ON plan_b.items FOR SELECT TO plan_reader USING (v = 40);
+DO $$ BEGIN IF plan_sum(1) <> 71 THEN RAISE EXCEPTION 'owner rows'; END IF; END $$;
+SET LOCAL ROLE plan_reader;
+DO $$ BEGIN IF plan_sum(1) <> 41 THEN RAISE EXCEPTION 'RLS rows'; END IF; END $$;
+RESET ROLE;
+DO $$ BEGIN IF plan_sum(1) <> 71 THEN RAISE EXCEPTION 'reset role'; END IF; END $$;
+
+DO $$
+    foreach (bool wide in new[] {false, true, false})
+    {
+        using var c = new NpgsqlCommand("SELECT pg_typeof($1)::text");
+        c.Parameters.AddWithValue(wide ? NpgsqlDbType.Bigint : NpgsqlDbType.Integer,
+                                  wide ? (object)1L : 1);
+        if (!Equals(c.ExecuteScalar(), wide ? "bigint" : "integer")) throw new Exception("plan parameter OID");
+    }
+    using var n = new NpgsqlCommand("SELECT NULL::int");
+    using var empty = new NpgsqlCommand("SELECT 1 WHERE false");
+    if (n.ExecuteScalar() != DBNull.Value || empty.ExecuteScalar() != null) throw new Exception("null scalar");
+$$ LANGUAGE plcsharp;
+SET LOCAL pldotnet.max_spi_plans = 0;
+DO $$ BEGIN IF plan_sum(1) <> 71 THEN RAISE EXCEPTION 'one-shot'; END IF; END $$;
+ROLLBACK;

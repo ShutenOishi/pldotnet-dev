@@ -55,13 +55,17 @@ public static partial class Spi
         var error => pldotnet_ManagedError("38000", $"{error.GetType().Name}: {error.Message}"),
     };
 
-    public static SpiDataReader ExecuteReader(NpgsqlCommand command)
+    private static void Validate(NpgsqlCommand command)
     {
         if (command.Connection != null || command.CommandType != CommandType.Text)
         {
             throw new NotSupportedException("SPI requires a disconnected text command.");
         }
+    }
 
+    public static SpiDataReader ExecuteReader(NpgsqlCommand command)
+    {
+        Validate(command);
         var results = new List<Result>(1);
         Execute(command.CommandText, command.Parameters, results);
         return new SpiDataReader(results);
@@ -69,18 +73,48 @@ public static partial class Spi
 
     public static object? ExecuteScalar(NpgsqlCommand command)
     {
-        using var reader = ExecuteReader(command);
-        return reader.Read() ? reader.GetValue(0) : null;
-    }
+        Validate(command);
+        if (!SpiSql.CanExecuteDirectly(command.CommandText))
+        {
+            using var reader = ExecuteReader(command);
+            return reader.Read() ? reader.GetValue(0) : null;
+        }
 
-    internal static void Execute(string sql, NpgsqlParameterCollection parameters, List<Result> results)
-    {
-        ThrowIfCancellationRequested();
-        int count = parameters.Count;
+        // A positional scalar still executes the whole statement (including
+        // RETURNING and the row cap), but needs no reader or column names.
+        int count = command.Parameters.Count;
         Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
         Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
         Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
-        for (int i = 0; i < count; i++)
+        Bind(command.Parameters, types, values, nulls);
+        nint table = pldotnet_SPIExecute(command.CommandText, count, types, values, nulls,
+            out ulong processed, out nint error);
+        ThrowIfError(error);
+        if (table == 0) return null;
+        try
+        {
+            if (processed == 0) return null;
+            if (processed != 1 || pldotnet_GetTableColumnNumber(table) != 1)
+                return ReadTable(table, checked((int)processed)).Rows[0][0];
+
+            Span<OID> type = stackalloc OID[1];
+            Span<nint> value = stackalloc nint[1];
+            Span<byte> isNull = stackalloc byte[1];
+            pldotnet_GetColProps(table, type, value);
+            pldotnet_GetRow(table, 0, value, isNull);
+            return isNull[0] != 0 ? DBNull.Value : DatumConversion.InputValue(value[0], type[0]);
+        }
+        finally
+        {
+            pldotnet_FreeTable(table);
+        }
+    }
+
+    private static void Bind(NpgsqlParameterCollection parameters, Span<OID> types,
+        Span<nint> values, Span<byte> nulls)
+    {
+        ThrowIfCancellationRequested();
+        for (int i = 0; i < parameters.Count; i++)
         {
             var parameter = parameters[i];
             if (parameter.Direction != ParameterDirection.Input)
@@ -94,6 +128,15 @@ public static partial class Spi
             nulls[i] = (byte)(isNull ? 'n' : ' ');
             values[i] = isNull ? 0 : DatumConversion.OutputNullableValue(types[i], value!);
         }
+    }
+
+    internal static void Execute(string sql, NpgsqlParameterCollection parameters, List<Result> results)
+    {
+        int count = parameters.Count;
+        Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
+        Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
+        Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
+        Bind(parameters, types, values, nulls);
 
         // A single positional command needs neither rewriting nor a SQL copy.
         if (SpiSql.CanExecuteDirectly(sql))
