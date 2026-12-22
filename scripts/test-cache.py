@@ -28,6 +28,8 @@ with ThreadPoolExecutor(max_workers=2) as workers:
 run(query, "42", True)
 [entry] = cache.glob("*.bin")
 original = entry.read_bytes()
+entry.write_bytes(original[:20])
+run(query, "42", False)
 entry.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
 run(query, "42", False)
 run(query, "42", True)

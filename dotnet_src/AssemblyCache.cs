@@ -85,8 +85,9 @@ internal sealed class AssemblyCache(string file, byte[] key)
             if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                 return null;
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (stream.Length is <= Tag or > MaxImage + Tag) return null;
-            var payload = new byte[stream.Length - Tag];
+            long size = stream.Length;
+            if (size is <= Tag or > MaxImage + Tag) return null;
+            var payload = new byte[size - Tag];
             Span<byte> tag = stackalloc byte[Tag];
             stream.ReadExactly(tag);
             stream.ReadExactly(payload);
