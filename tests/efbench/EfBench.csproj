@@ -5,6 +5,6 @@
   <ItemGroup>
     <Compile Include="obj/$(TargetFramework)/Compiled/*.cs" Condition="'$(CompiledModel)' == 'true'" />
     <ProjectReference Include="../../dotnet_src/TypeHandlers/PlDotNET.Handlers.csproj" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EfVersion)" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
   </ItemGroup>
 </Project>

@@ -3,16 +3,7 @@
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <RoslynVersion>5.13.0</RoslynVersion>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0'">
-    <NpgsqlVersion>10.0.4</NpgsqlVersion>
-    <NpgsqlEfVersion>10.0.4</NpgsqlEfVersion>
-    <EfVersion>10.0.16</EfVersion>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
-    <NpgsqlVersion>11.0.0</NpgsqlVersion>
-    <NpgsqlEfVersion>11.0.0</NpgsqlEfVersion>
-    <EfVersion>11.0.1</EfVersion>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 </Project>
