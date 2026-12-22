@@ -65,6 +65,8 @@ jobs:
           # Keep the reference outside the candidate's MSBuild and NuGet settings.
           $base = Join-Path $env:RUNNER_TEMP 'pldotnet-base'
           Copy-Item -Recurse reference $base
+          # Both engines use the same driver, including Windows file lock handling.
+          Copy-Item scripts/benchmark.py "$base/scripts/benchmark.py" -Force
           $env:GITHUB_SHA = git -C reference rev-parse HEAD
           $summary = $env:GITHUB_STEP_SUMMARY
           Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue

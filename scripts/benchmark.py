@@ -22,12 +22,11 @@ def psql(*args):
     ).strip()
 
 
-def rename(source, target):
+def retry_file_operation(operation, *args):
     # A Windows backend can still have a DLL mapped just after psql disconnects.
     for attempt in range(60):
         try:
-            source.rename(target)
-            return
+            return operation(*args)
         except PermissionError:
             if attempt == 59:
                 raise
@@ -55,10 +54,10 @@ def cold(installed):
     for r in range(1, 4):
         for image in (["r2r", "il"] if r % 2 else ["il", "r2r"]):
             if image == "il":
-                rename(installed, saved)
+                retry_file_operation(installed.rename, saved)
             try:
                 if image == "il":
-                    rename(il, installed)
+                    retry_file_operation(il.rename, installed)
                 print(f"Cold start {r}, {image}", flush=True)
                 value, elapsed = psql("-c", query).split("|")
                 if value != "42":
@@ -66,10 +65,16 @@ def cold(installed):
             finally:
                 if image == "il":
                     if installed.exists():
-                        rename(installed, il)
-                    rename(saved, installed)
+                        retry_file_operation(installed.rename, il)
+                    retry_file_operation(saved.rename, installed)
             yield sample("cold", image, r, 1, elapsed, None, value)
-    shutil.rmtree(scratch)
+    # Renaming a directory can succeed while the last DLL is still locked.
+    # The package is restored. A leftover scratch file is safe in this
+    # disposable prefix and should not invalidate any measurements.
+    try:
+        retry_file_operation(shutil.rmtree, scratch)
+    except PermissionError as error:
+        print(f"Warning: could not remove {scratch} after retries: {error}")
 
 
 def sample(workload, implementation, r, operations, elapsed, allocated, checksum):
