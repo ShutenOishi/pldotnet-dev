@@ -216,3 +216,41 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+-- A newly created type earlier on an unchanged search_path does not alter
+-- the old type's OID. Re-resolve the unqualified cast, including on rollback.
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+CREATE SCHEMA type_first;
+CREATE SCHEMA type_second;
+SET LOCAL search_path = type_first, type_second, public;
+CREATE DOMAIN type_second.measure AS integer;
+CREATE FUNCTION public.plan_type() RETURNS int LANGUAGE plcsharp AS $$
+    return (int)Spi.ExecuteScalar("SELECT pg_typeof(1::measure)::oid::int")!;
+$$;
+DO $test$
+BEGIN
+    IF plan_type() IS DISTINCT FROM 'type_second.measure'::regtype::oid::int
+       OR plan_type() IS DISTINCT FROM 'type_second.measure'::regtype::oid::int THEN
+        RAISE EXCEPTION 'initial cast target';
+    END IF;
+END
+$test$;
+SAVEPOINT before_shadow;
+CREATE DOMAIN type_first.measure AS bigint;
+DO $test$
+BEGIN
+    IF plan_type() IS DISTINCT FROM 'type_first.measure'::regtype::oid::int THEN
+        RAISE EXCEPTION 'cached cast ignored new type earlier in search_path';
+    END IF;
+END
+$test$;
+ROLLBACK TO SAVEPOINT before_shadow;
+DO $test$
+BEGIN
+    IF plan_type() IS DISTINCT FROM 'type_second.measure'::regtype::oid::int THEN
+        RAISE EXCEPTION 'cached cast retained rolled-back domain';
+    END IF;
+END
+$test$;
+ROLLBACK;

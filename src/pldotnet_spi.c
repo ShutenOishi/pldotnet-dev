@@ -73,7 +73,7 @@ static void relation_changed(Datum arg, Oid relid) {
     invalidate_plans = true;
 }
 
-static void function_changed(Datum arg, SysCacheIdentifier cache, uint32 hash) {
+static void catalog_changed(Datum arg, SysCacheIdentifier cache, uint32 hash) {
     invalidate_plans = true;
 }
 
@@ -112,7 +112,8 @@ static void init_settings(void) {
     }
     pfree(all);
     CacheRegisterRelcacheCallback(relation_changed, (Datum)0);
-    CacheRegisterSyscacheCallback(PROCOID, function_changed, (Datum)0);
+    CacheRegisterSyscacheCallback(PROCOID, catalog_changed, (Datum)0);
+    CacheRegisterSyscacheCallback(TYPEOID, catalog_changed, (Datum)0);
 }
 
 static void check_plan_context(void) {
