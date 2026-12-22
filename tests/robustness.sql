@@ -91,6 +91,38 @@ EXCEPTION WHEN division_by_zero THEN
 END
 $test$;
 
+-- Cross the local argument buffer boundary with nullable inputs. Each SRF
+-- invocation owns its enumerator, including when the executor stops early.
+CREATE FUNCTION wide_series(a int,b int,c int,d int,e int,f int,g int,h int,i int)
+RETURNS SETOF int LANGUAGE plcsharp AS $$
+    yield return a + b + c + d + e + f + g + h;
+    yield return i;
+$$;
+DO $test$
+BEGIN
+    IF ARRAY(SELECT wide_series(1,2,3,4,5,6,7,8,9) LIMIT 1) IS DISTINCT FROM ARRAY[36]
+       OR ARRAY(SELECT wide_series(1,2,3,4,5,6,7,8,NULL)) IS DISTINCT FROM ARRAY[36,NULL]
+       OR ARRAY(SELECT wide_series(NULL,2,3,4,5,6,7,8,-9)) IS DISTINCT FROM ARRAY[NULL,-9] THEN
+        RAISE EXCEPTION 'wide SQL arguments or nullable SRF results failed';
+    END IF;
+END
+$test$;
+
+CREATE TEMP TABLE single_column (i int);
+CREATE FUNCTION fill_column() RETURNS trigger LANGUAGE plcsharp AS $$
+    tg.NewRow[0] = (int?)tg.NewRow[0] ?? 42;
+    return ReturnMode.TriggerModify;
+$$;
+CREATE TRIGGER fill_column BEFORE INSERT ON single_column FOR EACH ROW EXECUTE FUNCTION fill_column();
+INSERT INTO single_column VALUES (NULL), (-1);
+DO $test$
+BEGIN
+    IF (SELECT sum(i) FROM single_column) IS DISTINCT FROM 41 THEN
+        RAISE EXCEPTION 'single-column trigger result failed';
+    END IF;
+END
+$test$;
+
 CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$
     return s;
 $$;

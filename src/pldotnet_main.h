@@ -94,10 +94,16 @@ typedef struct pldotnet_Result {
     bool *nulls;
     Oid *oids;
     bool *updated;
+
+    /* One slot for a scalar or SRF element. Only wider records need arrays. */
+    Datum value;
+    Oid oid;
+    bool null;
+    bool changed;
 } pldotnet_Result;
 
 typedef struct pldotnet_UserFunctionDeclaration {
-    const char *func_name;
+    NameData func_name;
     Oid func_ret_type;
     char *func_param_names;
     Oid *func_param_types;

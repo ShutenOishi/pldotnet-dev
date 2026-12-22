@@ -50,12 +50,6 @@ static uint64_t global_srf_id = 0;
  * END: declaring variables
  */
 
-#define RESIZE_RESULT(output, num_output_values)   \
-    if (output == NULL)                            \
-        output = pldotnet_CreateResult(num_output_values); \
-    else                                           \
-        pldotnet_ResizeResult(output, num_output_values);
-
 /**
  * @brief The main handler function, which receives an additional bool argument
  * to deal with both normal and inline calls.
@@ -89,48 +83,29 @@ static Datum pldotnet_execute_trigger(
     const FunctionCallInfo fcinfo,
     pldotnet_UserFunctionDeclaration *function_decl);
 
-/**
- * @brief This function starts to building the output paths into a static
- * pldotnet_PathConfig, then it parses the procedure data into a valid source
- * code. This second step produces a valid pldotnet_UserFunctionDeclaration
- * which contains useful information regarding the current function. While
- * building pldotnet_UserFunctionDeclaration, it tries to find a previous cached
- * function aiming to avoid reloading stuff from .NET.
- *
- * Case 1: If there is no previous cached function, it loads .NET, gets the
- * function pointers and calls Engine.Compile() and Engine.Run() to retrieve the
- * desired results. After calling the user function, it saves the current
- * pldotnet_UserFunctionDeclaration into a global hash table called procedures
- * (see pldotnet_main.h).
- *
- *  Case 2: if there is a previous cached function, then it just calls
- * Engine.RunUserFunction()
- * @param fcinfo The standard parameter list for fmgr-compatible functions.
- * @param is_inline Wether the function is inline or not.
- * @return The datum that can be stored in a PostgreSQL table.
- */
+/* Keep the catalog tuple pinned only while populating the declaration.
+ * The cache identifies a compiled function by OID, xmin and tuple ID. */
 static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                                                 bool is_inline);
 
 /**
- * @brief Returns the declared function or creates one.
+ * @brief Populate a call-local declaration, compiling on cache miss.
  *
  * @param oid the function ID.
  * @param fcinfo
  * @param proc
  * @param is_inline whether it is a inline function or not
  * @param validation whether the function should be validated.
- * @return pldotnet_UserFunctionDeclaration* the function created by the user.
+ * @param decl Zero-initialized by the caller.
  */
-static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
+static void pldotnet_GetFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation);
+    bool validation, pldotnet_UserFunctionDeclaration *decl);
 
 /**
  * @brief This function tries to build a valid pldotnet_UserFunctionDeclaration.
  * It searchs for information on PG SysCache and it stores the required data
- * into the last argument (pldotnet_UserFunctionDeclaration *function_decl) this
- * structure is meant to be saved into a hash table.
+ * into the call-local declaration used by the compiler.
  *
  * @param oid the function ID.
  * @param fcinfo
@@ -195,34 +170,6 @@ static const char *pldotnet_GetFunctionBody(HeapTuple proc,
  */
 static char *pldotnet_GetSqlParamsName(char **names, int input_names);
 
-static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_args);
-
-/**
- * @brief Return the Datum of an specific argument.
- *
- * @param fcinfo the function information
- * @param index the argument index
- * @return Datum of the provided index of the arguments list.
- */
-static Datum pldotnet_GetArgDatum(FunctionCallInfo fcinfo, size_t index);
-
-/**
- * @brief Maps the NULL Datums in the user argument list.
- *
- * @return bool* the pointer to the nullmap of user arguments.
- */
-static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo, int nargums);
-
-/**
- * @brief Check that the datum argument is null.
- *
- * @param fcinfo the function information
- * @param index the argument index
- * @return true if the referent argument is null.
- * @return false if the referent argument is non-null.
- */
-static bool pldotnet_CheckNullArgument(FunctionCallInfo fcinfo, int index);
-
 /**
  * @brief Retuns the Postgres Heap.
  *
@@ -237,30 +184,6 @@ static HeapTuple pldotnet_GetPostgresHeapTuple(Oid oid);
  * @param proc the HeapTuple object
  */
 static void pldotnet_ReleasePostgresHeapTuple(HeapTuple proc);
-
-/**
- * @brief Resize_result allocates new arrays for values and nulls,
- * discarding the old arrays.
- *
- * @param r the pldotnet_Result object.
- * @param length the number of Datums to return.
- */
-void pldotnet_ResizeResult(struct pldotnet_Result *r, size_t length);
-
-/**
- * @brief Creates an array of pldotnet_Result.
- *
- * @param length the number of datums.
- * @return a pointer to an array of pldotnet_Result.
- */
-struct pldotnet_Result *pldotnet_CreateResult(size_t length);
-
-/**
- * Frees the memory allocated for a pldotnet_Result structure.
- *
- * @param r The pldotnet_Result structure to be freed.
- */
-void pldotnet_FreeResult(struct pldotnet_Result *r);
 
 /*
  * START: implementing functions
@@ -301,44 +224,36 @@ int pldotnet_SetResult(pldotnet_Result *output, int offset, Datum value,
     return 0;
 }
 
-/* pldotnet_ResizeResult allocates new arrays for values and nulls,
- * discarding the old arrays.
- */
-void pldotnet_ResizeResult(struct pldotnet_Result *r, size_t length) {
-    if (r == NULL) {
-        elog(ERROR, "Can't resize a null pldotnet_Result");
-        return;  // unreached
+static void free_result_arrays(pldotnet_Result *r) {
+    if (r->length > 1) {
+        pfree(r->values);
+        pfree(r->nulls);
+        pfree(r->oids);
+        pfree(r->updated);
     }
+}
 
-    if (r->values) pfree(r->values);
-    if (r->nulls) pfree(r->nulls);
-
-    if (r->oids) pfree(r->oids);
-    if (r->updated) pfree(r->updated);
+/* Managed record handlers can resize an initially single-slot result. */
+void pldotnet_ResizeResult(pldotnet_Result *r, size_t length) {
+    if (!r) elog(ERROR, "Can't resize a null pldotnet_Result");
+    free_result_arrays(r);
     r->length = length;
     r->is_null = false;
-    r->values = palloc0_array(Datum, length);
-    r->nulls = palloc0_array(bool, length);
-    r->oids = palloc0_array(Oid, length);
-    r->updated = palloc0_array(bool, length);
-}
-
-void pldotnet_FreeResult(struct pldotnet_Result *r) {
-    if (!r) return;
-
-    if (r->values) pfree(r->values);
-    if (r->nulls) pfree(r->nulls);
-    if (r->oids) pfree(r->oids);
-    if (r->updated) pfree(r->updated);
-    pfree(r);
-}
-
-struct pldotnet_Result *pldotnet_CreateResult(size_t length) {
-    pldotnet_Result *output = palloc(sizeof(pldotnet_Result));
-    memset(output, 0, sizeof(*output));  // safety requirement; `values` and
-                                         // `nulls` must be NULL before resizing
-    RESIZE_RESULT(output, length);
-    return output;
+    if (length <= 1) {
+        r->value = 0;
+        r->null = false;
+        r->oid = InvalidOid;
+        r->changed = false;
+        r->values = &r->value;
+        r->nulls = &r->null;
+        r->oids = &r->oid;
+        r->updated = &r->changed;
+    } else {
+        r->values = palloc0_array(Datum, length);
+        r->nulls = palloc0_array(bool, length);
+        r->oids = palloc0_array(Oid, length);
+        r->updated = palloc0_array(bool, length);
+    }
 }
 
 Datum plcsharp_call_handler(PG_FUNCTION_ARGS) {
@@ -399,13 +314,14 @@ static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline) {
 static Datum pldotnet_validator(FunctionCallInfo fcinfo) {
     Oid funcoid = PG_GETARG_OID(0);
     HeapTuple proc;
+    pldotnet_UserFunctionDeclaration decl = {0};
 
     if (!CheckFunctionValidatorAccess(fcinfo->flinfo->fn_oid, funcoid) ||
         !check_function_bodies)
         PG_RETURN_VOID();
 
     proc = pldotnet_GetPostgresHeapTuple(funcoid);
-    pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true);
+    pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true, &decl);
     pldotnet_ReleasePostgresHeapTuple(proc);
     PG_RETURN_VOID();
 }
@@ -466,7 +382,7 @@ static void result_FromTuple(pldotnet_Result *result, HeapTuple tuple,
     Datum datum;
     bool is_null;
 
-    RESIZE_RESULT(result, nelems);
+    pldotnet_ResizeResult(result, nelems);
 
     for (i = 0; i < nelems; i++) {
         Form_pg_attribute attr;
@@ -502,6 +418,7 @@ static Datum pldotnet_execute_trigger(
     char *tableSchema = SPI_getnspname(tdata->tg_relation);
     char **arguments;
     Datum rv = 0;
+    pldotnet_Result old_result = {0}, new_result = {0};
     pldotnet_Result *old_row = NULL;
     pldotnet_Result *new_row = NULL;
 
@@ -544,29 +461,26 @@ static Datum pldotnet_execute_trigger(
         }
     }
 
-#define MAKEROW(result, tupname, include_generated_x) \
-    result = pldotnet_CreateResult(0);                        \
-    result_FromTuple(result, tdata->tupname, rel_descr, include_generated_x);
-
-    // generate rows: new/old(include_generated)
+    // Generate rows, excluding generated columns before a write.
     if (TRIGGER_FIRED_FOR_ROW(tdata->tg_event)) {
         if (TRIGGER_FIRED_BY_INSERT(tdata->tg_event)) {
-            MAKEROW(new_row, tg_trigtuple,
-                    !TRIGGER_FIRED_BEFORE(tdata->tg_event));
+            new_row = &new_result;
+            result_FromTuple(new_row, tdata->tg_trigtuple, rel_descr,
+                             !TRIGGER_FIRED_BEFORE(tdata->tg_event));
         } else if (TRIGGER_FIRED_BY_DELETE(tdata->tg_event)) {
-            MAKEROW(old_row, tg_trigtuple, true);
+            old_row = &old_result;
+            result_FromTuple(old_row, tdata->tg_trigtuple, rel_descr, true);
         } else if (TRIGGER_FIRED_BY_UPDATE(tdata->tg_event)) {
-            MAKEROW(new_row, tg_newtuple,
-                    !TRIGGER_FIRED_BEFORE(tdata->tg_event));
-            MAKEROW(old_row, tg_trigtuple, true);
+            old_row = &old_result;
+            new_row = &new_result;
+            result_FromTuple(old_row, tdata->tg_trigtuple, rel_descr, true);
+            result_FromTuple(new_row, tdata->tg_newtuple, rel_descr,
+                             !TRIGGER_FIRED_BEFORE(tdata->tg_event));
         } else {
-            elog(ERROR,
-                 "Don't understand trigger fire condition; is not "
-                 "insert/update/delete");
+            elog(ERROR, "Don't understand trigger fire condition; is not "
+                        "insert/update/delete");
         }
     }
-
-#undef MAKEROW
 
     retval = run_user_trigger(function_decl->func_oid, CALL_TRIGGER, old_row,
                               new_row, triggerName, triggerWhen, triggerLevel,
@@ -614,10 +528,38 @@ static Datum pldotnet_execute_trigger(
 
     pfree(tableName);
     pfree(tableSchema);
-    pldotnet_FreeResult(old_row);  // this is safe on NULL
-    pldotnet_FreeResult(new_row);  // this is safe on NULL
+    free_result_arrays(&old_result);
+    free_result_arrays(&new_result);
 
     return rv;
+}
+
+/* The managed spans borrow these slots only until the delegate returns.
+ * CALL_SRF_NEXT resumes an enumerator and never needs the inputs again. */
+static int invoke_with_arguments(FunctionCallInfo fcinfo,
+                                 const pldotnet_UserFunctionDeclaration *decl,
+                                 uint64 call_id, CallType mode, pldotnet_Result *output) {
+    Datum local_args[8];
+    bool local_nulls[lengthof(local_args)];
+    int count = decl->num_input_args;
+    bool small = count <= (int)lengthof(local_args);
+    Datum *args = small ? local_args : palloc_array(Datum, count);
+    bool *nulls = NULL;
+    int retval;
+
+    if (decl->support_null_input)
+        nulls = small ? local_nulls : palloc_array(bool, count);
+    for (int i = 0; i < count; ++i) {
+        args[i] = PG_GETARG_DATUM(i);
+        if (nulls) nulls[i] = PG_ARGISNULL(i);
+    }
+    retval = run_user_function(decl->func_oid, call_id, mode, args, count, nulls, output);
+    pldotnet_CheckManagedResult(retval);
+    if (!small) {
+        pfree(args);
+        if (nulls) pfree(nulls);
+    }
+    return retval;
 }
 
 static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
@@ -625,14 +567,13 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     HeapTuple proc;
     TupleDesc desc;
     Form_pg_proc procst;
-    pldotnet_UserFunctionDeclaration *function_decl = NULL;
-    void *arglist = NULL;
-    bool *nullmap = NULL;
+    pldotnet_UserFunctionDeclaration decl = {0};
     int num_output_values = -1, retval;
     bool retset, rettuple, is_trigger;
     Oid resultTypeId = 0;
     int result_type = -1;
-    pldotnet_Result *output = NULL;
+    pldotnet_Result result = {0};
+    pldotnet_Result *output = &result;
 
     // set up initial data
     proc = pldotnet_GetPostgresHeapTuple(fcinfo->flinfo->fn_oid);
@@ -643,15 +584,14 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     rettuple = type_is_rowtype(resultTypeId);
     is_trigger = (procst->prorettype == TRIGGEROID);
 
-    function_decl = pldotnet_GetFunctionDecl(fcinfo->flinfo->fn_oid, fcinfo,
-                                             proc, is_inline, false);
+    pldotnet_GetFunctionDecl(fcinfo->flinfo->fn_oid, fcinfo, proc, is_inline, false, &decl);
 
     pldotnet_ReleasePostgresHeapTuple(proc);
 
     // Juggle normal versus OUT/INOUT versus RECORD argument counts.
     // Reminder: (num_output_values==0) means it's a normal return;
     // we still need one entry in the pldotnet_Result in that case.
-    num_output_values = function_decl->num_output_values;
+    num_output_values = decl.num_output_values;
     if (num_output_values < 0) {
         ERETURN("[pldotnet]: Got negative num_output_values");
     } else if (num_output_values == 0) {
@@ -698,22 +638,15 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         // impossible in SQL
         ERETURN("Function cannot be a trigger and return a set.");
     }
-    if (NULL == function_decl || NULL == run_user_function) {
-        ERETURN("[pldotnet]: Could not load function_decl");
+    if (NULL == run_user_function) {
+        ERETURN("[pldotnet]: Could not load RunUserFunction");
     }
 
     // Special handling for triggers
     if (is_trigger)
-        return pldotnet_execute_trigger(fcinfo, function_decl);
+        return pldotnet_execute_trigger(fcinfo, &decl);
 
-    // size pldotnet_Result properly
-    RESIZE_RESULT(output, num_output_values);
-
-    // Build prerequisites for calling function: arglist, nullmap, output
-    arglist = pldotnet_BuildArgumentList(fcinfo, function_decl->num_input_args);
-    nullmap = function_decl->support_null_input
-                  ? pldotnet_BuildNullArgumentList(fcinfo, function_decl->num_input_args)
-                  : NULL;
+    pldotnet_ResizeResult(output, num_output_values);
 
     // Handle Set Returning Function
     if (retset) {
@@ -734,18 +667,13 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
             cbd = MemoryContextAllocZero(funcctx->multi_call_memory_ctx, sizeof(*cbd));
             cbd->cb_record.arg = cbd;
             cbd->cb_record.func = srf_MemoryContextCallback;
-            cbd->functionId = function_decl->func_oid;
+            cbd->functionId = decl.func_oid;
             cbd->call_id = (uint64_t)funcctx->user_fctx;
             MemoryContextRegisterResetCallback(funcctx->multi_call_memory_ctx, &cbd->cb_record);
 
             // call the user function with CALL_SRF_FIRST, which performs setup
-            retval = run_user_function(
-                function_decl->func_oid, (uint64_t)funcctx->user_fctx,
-                CALL_SRF_FIRST, arglist, function_decl->num_input_args,
-                nullmap, (void *)output);
-            pldotnet_CheckManagedResult(retval);
-            if (nullmap) pfree(nullmap);  // no longer needed
-            if (arglist) pfree(arglist);  // no longer needed
+            retval = invoke_with_arguments(fcinfo, &decl, (uint64)funcctx->user_fctx,
+                                           CALL_SRF_FIRST, output);
 
             if (retval == RETURN_ERROR) elog(ERROR, "pldotnet: SRF initialization failed");
             if (retval == RETURN_SRF_DONE) {
@@ -757,7 +685,7 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         funcctx = SRF_PERCALL_SETUP();
 
         // call the user function with CALL_SRF_NEXT to get the next value
-        retval = run_user_function(function_decl->func_oid,
+        retval = run_user_function(decl.func_oid,
                                    (uint64_t)funcctx->user_fctx, CALL_SRF_NEXT,
                                    NULL,  // only needed on first call
                                    0,     // only needed on first call
@@ -776,14 +704,14 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
             // handle RECORD versus normal
             if ((result_type == TYPEFUNC_COMPOSITE) ||
                 (result_type == TYPEFUNC_RECORD) ||
-                (function_decl->num_output_values > 1)) {
+                (decl.num_output_values > 1)) {
                 // the UserHandler created a record, so we just return it
                 if (!desc) {
                     elog(ERROR, "Cannot process record without desc.");
                 }  // paranoid at this point
                 SRF_RETURN_NEXT(funcctx, result_to_record(desc, output, true));
-            } else if ((function_decl->num_output_values == 0) ||
-                       (function_decl->num_output_values == 1)) {
+            } else if ((decl.num_output_values == 0) ||
+                       (decl.num_output_values == 1)) {
                 // 0: normal return value; 1: single output-argument value
                 SRF_RETURN_NEXT(funcctx, output->values[0]);
             }
@@ -796,17 +724,11 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     }
 
     // Not a `retset`, so do a normal call/return
-    retval = run_user_function(function_decl->func_oid, 0, CALL_NORMAL, arglist,
-                               function_decl->num_input_args, nullmap,
-                               (void *)output);
-    pldotnet_CheckManagedResult(retval);
-
-    if (nullmap) pfree(nullmap);  // no longer needed
-    if (arglist) pfree(arglist);  // no longer needed
+    retval = invoke_with_arguments(fcinfo, &decl, 0, CALL_NORMAL, output);
 
     if (retval != RETURN_NORMAL) {
         ERETURN("Unknown error(return=%d): PL.NET function \"%s\".", retval,
-                function_decl->func_name);
+                NameStr(decl.func_name));
     }
 
     // handle RECORD versus normal
@@ -818,28 +740,27 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
         return (Datum)0;
     } else if ((result_type == TYPEFUNC_COMPOSITE) ||
                (result_type == TYPEFUNC_RECORD) ||
-               (function_decl->num_output_values > 1)) {
+               (decl.num_output_values > 1)) {
         // the UserHandler created a record, so we just return it
         if (!desc) {
             elog(ERROR, "Cannot process record without desc.");
         }  // paranoid at this point
         return result_to_record(desc, output, true);
-    } else if ((function_decl->num_output_values == 0) ||
-               (function_decl->num_output_values == 1)) {
+    } else if ((decl.num_output_values == 0) ||
+               (decl.num_output_values == 1)) {
         // 0: normal return value; 1: single output-argument value
         return output->values[0];
     }
 
     // error handler
     ERETURN("Unrecognized return type (%d) on %d outputs, function \"%s\".",
-            result_type, function_decl->num_output_values,
-            function_decl->func_name);
+            result_type, decl.num_output_values,
+            NameStr(decl.func_name));
 }
 
-static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
+static void pldotnet_GetFunctionDecl(
     Oid oid, FunctionCallInfo fcinfo, HeapTuple proc, bool is_inline,
-    bool validation) {
-    pldotnet_UserFunctionDeclaration *decl = palloc0(sizeof(*decl));
+    bool validation, pldotnet_UserFunctionDeclaration *decl) {
     Form_pg_proc procst = (Form_pg_proc) GETSTRUCT(proc);
     TransactionId xmin = HeapTupleHeaderGetRawXmin(proc->t_data);
     pldotnet_CacheEntry *entry = hash_search(procedures, &oid, HASH_FIND, NULL);
@@ -849,11 +770,11 @@ static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
     if (!is_inline && !validation && entry && entry->xmin == xmin &&
         ItemPointerEquals(&entry->tid, &proc->t_self)) {
         decl->func_oid = oid;
-        decl->func_name = pstrdup(NameStr(procst->proname));
+        decl->func_name = procst->proname;
         decl->num_input_args = procst->pronargs;
         decl->num_output_values = entry->num_output_values;
         decl->support_null_input = !procst->proisstrict;
-        return decl;
+        return;
     }
 
     /* Never evict a running function or an active SRF iterator. */
@@ -872,7 +793,6 @@ static pldotnet_UserFunctionDeclaration *pldotnet_GetFunctionDecl(
         entry->tid = proc->t_self;
         entry->num_output_values = decl->num_output_values;
     }
-    return decl;
 }
 
 static bool pldotnet_BuildFunctionDecl(
@@ -897,7 +817,7 @@ static bool pldotnet_BuildFunctionDecl(
     if (!pldotnet_CompileUserFunction(function_decl))
         ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
                         errmsg("could not compile PL/C# function \"%s\"",
-                               function_decl->func_name)));
+                               NameStr(function_decl->func_name))));
 
     return true;
 }
@@ -916,7 +836,7 @@ static bool pldotnet_GetSourceCode(
     /* DO passes one internal InlineCodeBlock to the language handler.
      * It is not a parameter of the generated C# method. */
     if (is_inline) {
-        user_function_decl->func_name = "plcsharp_inline_block";
+        namestrcpy(&user_function_decl->func_name, "plcsharp_inline_block");
         user_function_decl->func_ret_type = VOIDOID;
         user_function_decl->func_body =
             ((InlineCodeBlock *)DatumGetPointer(PG_GETARG_DATUM(0)))
@@ -956,7 +876,7 @@ static bool pldotnet_GetSourceCode(
         }
     }
 
-    user_function_decl->func_name = pstrdup(NameStr(procst->proname));
+    user_function_decl->func_name = procst->proname;
     user_function_decl->func_ret_type = procst->prorettype;
     user_function_decl->func_param_names = input_names;
     user_function_decl->func_param_types = types;
@@ -991,7 +911,7 @@ static bool pldotnet_CompileUserFunction(
     int should_be_zero;
 
     should_be_zero = compile_user_function(
-        (Oid)declaration->func_oid, (void *)declaration->func_name,
+        (Oid)declaration->func_oid, (void *)NameStr(declaration->func_name),
         (Oid)declaration->func_ret_type, declaration->retset,
         declaration->is_trigger, (void *)declaration->func_param_names,
         (Oid *)declaration->func_param_types,
@@ -1025,48 +945,6 @@ static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
         }
     }
     return params.data;
-}
-
-static void *pldotnet_BuildArgumentList(FunctionCallInfo fcinfo, int num_input_args) {
-    // Returns an array of Datum, with the values of the input arguments
-    // We could just pass `fcinfo->args` to pldotnet, but then it'd have
-    // to handle the `PG_VERSION_NUM >= 120000` change
-    Datum *arglist;
-    int i;
-
-    arglist = palloc_array(Datum, num_input_args);
-    for (i = 0; i < num_input_args; ++i)
-        arglist[i] = pldotnet_GetArgDatum(fcinfo, i);
-
-    return (void *)arglist;
-}
-
-static inline Datum pldotnet_GetArgDatum(FunctionCallInfo fcinfo,
-                                         size_t index) {
-#if PG_VERSION_NUM >= 120000
-    Datum retval = fcinfo->args[index].value;
-#else
-    Datum retval = fcinfo->arg[index];
-#endif
-    return retval;
-}
-
-static bool *pldotnet_BuildNullArgumentList(FunctionCallInfo fcinfo, int nargums) {
-    bool *isnull = palloc_array(bool, nargums);
-
-    for (int i = 0; i < nargums; ++i) {
-        isnull[i] = pldotnet_CheckNullArgument(fcinfo, i);
-    }
-    return isnull;
-}
-
-static inline bool pldotnet_CheckNullArgument(FunctionCallInfo fcinfo,
-                                              int index) {
-#if PG_VERSION_NUM >= 120000
-    return fcinfo->args[index].isnull;
-#else
-    return fcinfo->argnull[index];
-#endif
 }
 
 char *pldotnet_GetPostgreSqlVersion(void) { return PACKAGE_VERSION; }
