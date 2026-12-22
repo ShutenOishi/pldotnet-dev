@@ -36,7 +36,7 @@ Start with the [complete temporary-table example](docs/efcore-spi.md#try-it-in-o
 ## Project status
 
 - [PG19 CI matrix](https://github.com/ShutenOishi/pldotnet-dev/actions/workflows/windows.yml?query=branch%3Amodernize-efcore) covers both operating systems and runtime majors.
-- [Measurements](docs/measurements.md) compare allocations, cold startup and EF compilation choices.
+- [Measurements](docs/measurements.md) compare PL/C#, PL/pgSQL and SQL on Windows and Linux, including separate allocation, cold startup and EF results.
 - [Roadmap](docs/plcsharp-roadmap.md) records naming options, upgrade boundaries and remaining release work.
 
 The original installation guides, wiki, packaging recipes and earlier benchmarks are historical. See the [PostgreSQL License](LICENSE), [NOTICE](NOTICE) and original file-level credits.

@@ -4,7 +4,7 @@ This branch builds the C# language from Brick Abode's PL/.NET for PostgreSQL 19 
 
 ## Version selection
 
-All six SDK projects inherit [Directory.Build.props](../Directory.Build.props). Build with the x64 .NET 11 SDK in the feature band selected by [global.json](../global.json), plus the .NET 10 targeting pack and runtime. CI uses SDK 11.0.101 and 10.0.x. The build requests the SDK's latest stable C# language version, enables nullable analysis and uses Roslyn's latest stable language mode for generated functions.
+All six SDK projects inherit [Directory.Build.props](../Directory.Build.props) and [central NuGet versions](../Directory.Packages.props). Managed compilation is deterministic and CI normalizes source paths. Package ZIPs still include timestamps. Build with the x64 .NET 11 SDK in the feature band selected by [global.json](../global.json), plus the .NET 10 targeting pack and runtime. CI uses SDK 11.0.101 and 10.0.x. The build requests the SDK's latest stable C# language version, enables nullable analysis and uses Roslyn's latest stable language mode for generated functions.
 
 | Target | Npgsql | Npgsql.EntityFrameworkCore.PostgreSQL | EF Core Relational | Roslyn |
 | --- | --- | --- | --- | --- |
@@ -94,6 +94,6 @@ SELECT plus_one(41);
 
 ## What CI checks
 
-The [PG19 workflow](https://github.com/ShutenOishi/pldotnet-dev/actions/workflows/windows.yml?query=branch%3Amodernize-efcore) installs each ZIP in a clean prefix and runs [verify.py](../scripts/verify.py). It checks the 0.9 upgrade and fresh installation, runtime and driver versions, functions, sets, triggers, SPI, EF, cancellation, privileges and 10,000 calls in one backend. It requires at least 569 SQL assertions with no false or null results. The additional `--xunit` step runs the client suite against another disposable database. Only the external test client uses a database connection string. Each job uploads the ZIP and logs, including resource samples. Repeated local runs reuse `logs/`, so save artifacts of interest before the next run.
+The [PG19 workflow](https://github.com/ShutenOishi/pldotnet-dev/actions/workflows/windows.yml?query=branch%3Amodernize-efcore) installs each ZIP in a clean prefix and runs [verify.py](../scripts/verify.py). It checks the 0.9 upgrade and fresh installation, runtime and driver versions, functions, sets, triggers, SPI, EF, cancellation, privileges and 10,000 calls in one backend. It requires at least 569 SQL assertions with no false or null results. The additional `--xunit` step runs the client suite against another disposable database. Only the external test client uses a database connection string. The SQL driver sets the session time zone to UTC for the timestamp assertions. Each job also runs the [benchmark suite](measurements.md) and uploads the ZIP, logs, raw JSON, Markdown summary and resource samples. Repeated local runs reuse `logs/`, so save artifacts of interest before the next run.
 
 The archived wiki, original installation instructions, historical driver results, Debian packaging and Docker recipes describe earlier releases. This workflow targets only the PG19 x64 builds above. Do not reuse the module across PostgreSQL majors.
