@@ -182,3 +182,20 @@ EXCEPTION WHEN program_limit_exceeded THEN
 END
 $test$;
 ROLLBACK;
+
+BEGIN;
+CREATE FUNCTION text_choose(a text, b text, take_b boolean) RETURNS text LANGUAGE plcsharp AS $$
+    return take_b == true ? b : take_b == false ? a : a + b;
+$$;
+DO $test$
+DECLARE long_text text := repeat('世界🙂', 4000);
+BEGIN
+    IF text_choose(NULL, long_text, true) IS DISTINCT FROM long_text OR
+       text_choose('abc', NULL, true) IS NOT NULL OR
+       text_choose('', NULL, false) IS DISTINCT FROM '' OR
+       text_choose('π', long_text, NULL) IS DISTINCT FROM 'π' || long_text THEN
+        RAISE EXCEPTION 'returned text or direct UTF-8 output changed';
+    END IF;
+END
+$test$;
+ROLLBACK;

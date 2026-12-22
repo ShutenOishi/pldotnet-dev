@@ -13,7 +13,6 @@
 // </copyright>
 
 using System;
-using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using PlDotNET.Common;
@@ -86,7 +85,7 @@ namespace PlDotNET.Handler
         public override IntPtr OutputValue(string value) => WriteUtf8(value);
 
         [DllImport("pldotnet")]
-        private static extern unsafe IntPtr pldotnet_CreateDatumText(int length, byte* bytes);
+        private static extern unsafe IntPtr pldotnet_AllocateText(int length, out byte* bytes);
 
         // Text, varchar, bpchar, XML and JSON share PostgreSQL's varlena layout.
         internal static unsafe IntPtr WriteUtf8(string value)
@@ -95,19 +94,11 @@ namespace PlDotNET.Handler
                 throw new ArgumentException("PostgreSQL text cannot contain NUL.");
             int length = Encoding.UTF8.GetByteCount(value);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(length, 0x3fffffff - 4);
-            byte[]? rented = null;
-            Span<byte> bytes = length <= 512 ? stackalloc byte[length] :
-                (rented = ArrayPool<byte>.Shared.Rent(length)).AsSpan(0, length);
-            try
-            {
-                Encoding.UTF8.GetBytes(value, bytes);
-                fixed (byte* data = bytes)
-                    return RequireDatum(pldotnet_CreateDatumText(length, data));
-            }
-            finally
-            {
-                if (rented != null) ArrayPool<byte>.Shared.Return(rented, clearArray: true);
-            }
+            IntPtr datum = pldotnet_AllocateText(length, out byte* bytes);
+            if (datum == 0) throw new OutOfMemoryException("Cannot allocate PostgreSQL text.");
+            if (Encoding.UTF8.GetBytes(value, new Span<byte>(bytes, length)) != length)
+                throw new InvalidOperationException("Unexpected UTF-8 length.");
+            return datum;
         }
     }
 

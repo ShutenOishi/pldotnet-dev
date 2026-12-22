@@ -603,7 +603,18 @@ namespace PlDotNET
             {
                 sb.AppendLine($"// Handling normal function return (no INOUT/OUT arguments)");
                 string output_handler = DatumConversion.ArrayTypes.ContainsKey((OID)this.ReturnTypeId) ? "OutputNullableArray" : "OutputNullableValue";
-                sb.AppendLine($"IntPtr resultDatum = {DatumConversion.GetTypeHandlerName(this.ReturnTypeId)}Obj.{output_handler}(result);");
+                // An unchanged immutable string may reuse the original varlena,
+                // including toasted values. Only borrow from this scalar call.
+                sb.Append("IntPtr resultDatum = ");
+                if (!this.Retset && (OID)this.ReturnTypeId is OID.TEXTOID or OID.VARCHAROID or OID.BPCHAROID)
+                {
+                    for (int i = 0; i < this.ParamTypes.Length; ++i)
+                    {
+                        if (this.ParamTypes[i] == this.ReturnTypeId)
+                            sb.Append($"result != null && object.ReferenceEquals(result, argument_{i}) ? arguments[{i}] : ");
+                    }
+                }
+                sb.AppendLine($"{DatumConversion.GetTypeHandlerName(this.ReturnTypeId)}Obj.{output_handler}(result);");
                 sb.AppendLine($"OutputResult.SetDatumResult(resultDatum, result == null, output, 0, {this.ReturnTypeId});");
             }
             else if (this.NumOutputValues == 1)

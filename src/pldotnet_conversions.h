@@ -645,6 +645,7 @@ extern PGDLLEXPORT Datum pldotnet_CreateDatumCircle(double x, double y,
  * @return Datum the datum object.
  */
 extern PGDLLEXPORT Datum pldotnet_CreateDatumText(int len, char *buf);
+extern PGDLLEXPORT Datum pldotnet_AllocateText(int32_t len, char **data);
 
 /**
  * @brief Creates a PostgreSQL Character(n). It is used to convert from a .NET

@@ -579,6 +579,22 @@ static Datum copy_varlena(int32_t len, const char *buf) {
     return PointerGetDatum(value);
 }
 
+/* The managed encoder fills this payload immediately. Avoid a second
+ * buffer and never report an allocation ERROR through a managed frame. */
+Datum pldotnet_AllocateText(int32_t len, char **data) {
+    text *result;
+    Size size;
+
+    *data = NULL;
+    if (len < 0 || (Size)len > MaxAllocSize - VARHDRSZ) return (Datum)0;
+    size = VARHDRSZ + (Size)len;
+    result = palloc_extended(size, MCXT_ALLOC_NO_OOM);
+    if (!result) return (Datum)0;
+    SET_VARSIZE(result, size);
+    *data = VARDATA(result);
+    return PointerGetDatum(result);
+}
+
 Datum pldotnet_CreateDatumText(int32_t len, char *buf) {
     return copy_varlena(len, buf);
 }
