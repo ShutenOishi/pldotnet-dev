@@ -182,3 +182,37 @@ DO $$
     catch (PostgresException e) when (e.SqlState == "22012") { }
 $$ LANGUAGE plcsharp;
 ROLLBACK;
+
+-- Keep a single trailing terminator, including ordinary SQL whitespace.
+-- Embedded semicolons and names still need the compatibility scanner.
+BEGIN;
+SET LOCAL pldotnet.max_spi_plans = 4;
+DO $$
+    const string sql = "SELECT $1::int /*terminated*/;";
+    if (!Equals(Spi.ExecuteScalar(sql, (NpgsqlDbType.Integer, 1)), 1)
+        || !Equals(Spi.ExecuteScalar(sql, (NpgsqlDbType.Integer, 2)), 2))
+        throw new Exception("terminated parameter binding");
+    using var direct = Spi.ExecuteReader("SELECT 42; \t\r\n");
+    if (!direct.Read() || direct.GetInt32(0) != 42 || direct.NextResult())
+        throw new Exception("trailing SQL whitespace");
+    using var multiple = new NpgsqlCommand("SELECT ';'::text; SELECT @n;");
+    multiple.Parameters.AddWithValue("n", NpgsqlDbType.Integer, 42);
+    using var rows = multiple.ExecuteReader();
+    if (!rows.Read() || rows.GetString(0) != ";" || !rows.NextResult()
+        || !rows.Read() || rows.GetInt32(0) != 42 || rows.NextResult())
+        throw new Exception("quoted semicolon or named statement");
+    foreach (string invalid in new[] { " ; ", "SELECT 1;;", "SELECT 1; SELECT 2;" })
+    {
+        try { Spi.ExecuteScalar(invalid); throw new Exception("not one statement"); }
+        catch (ArgumentException) { }
+    }
+$$ LANGUAGE plcsharp;
+DO $test$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_backend_memory_contexts
+        WHERE name = 'CachedPlanSource' AND ident = 'SELECT $1::int /*terminated*/;') THEN
+        RAISE EXCEPTION 'terminated query was not cached';
+    END IF;
+END
+$test$;
+ROLLBACK;

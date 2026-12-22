@@ -19,7 +19,12 @@ internal static class SpiSql
             throw new ArgumentException("Expected nonempty SQL without NULs.");
         }
 
-        return sql.AsSpan().IndexOfAny('@', ';') < 0;
+        // PostgreSQL accepts a single terminator. Pass it through without
+        // allocating a splitter, StringBuilder or trimmed SQL string.
+        int marker = sql.AsSpan().IndexOfAny('@', ';');
+        return marker < 0 || (sql[marker] == ';'
+            && sql.AsSpan(marker + 1).IndexOfAnyExcept(" \t\r\n") < 0
+            && !sql.AsSpan(0, marker).IsWhiteSpace());
     }
 
     public static IEnumerable<string> Statements(string sql, NpgsqlParameterCollection parameters)

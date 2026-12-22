@@ -78,6 +78,12 @@ The reader now holds the first result directly. Only additional results need a l
 
 On the same local PG19.0 and .NET 11.0.0 ReadyToRun setup, `a16316f` and the change ran in order A, B, B, A, A, B with nine timed rounds per backend. At 128 rows, managed allocation dropped from 5,064 to 808 bytes per call. The one-row control stayed at 808. The 128-row timing median increased from 43.79 to 47.91 ms, with ranges of 38.90–92.27 and 29.26–129.53 ms. The one-row control also increased from 14.45 to 18.10 ms. This result supports an allocation saving only.
 
+### Trailing SQL terminators
+
+For the two command-based SPI cases in [warm.sql](../tests/performance/warm.sql), append one semicolon and two spaces after `$1` in each C# SQL string. This used to invoke the compatibility scanner, including construction of a reader for the scalar. The adapter now passes that single statement directly to SPI. A terminator and whitespace are part of the exact plan key.
+
+The local .NET 11.0.0 ReadyToRun builds were `1719c69` (A, same binaries as `74df3b5`) and the terminator change (B). Three pairs in order A, B, B, A, A, B gave medians of 58.90 → 108.92 ms for counts and 54.53 → 105.63 ms for reads. A concurrent build affected early rounds and the PL/pgSQL count also moved from 36.52 to 99.56 ms. Repeating after the builds in order B, A, A, B, B, A gave 50.86 → 51.48 ms and 46.51 → 42.26 ms, with PL/pgSQL at 37.25 → 38.20 and 36.34 → 37.70 ms respectively. No consistent elapsed-time conclusion. In both comparisons, allocation fell from 1,288 to 592 bytes per count and from 1,424 to 984 per read.
+
 ## UTF-8 span echo
 
 [The new opt-in mapping](deployment.md#utf-8-text-spans) and the regular string mapping ran in the same backend on the same table, with one warmup and nine checked rounds per backend. Three fresh local Ubuntu x64 PG19.0 backends used .NET 11.0.0 ReadyToRun. Each sample echoes 100,000 256-byte ASCII values and sums their lengths to 25,600,000. Run [scalars.sql](../tests/performance/scalars.sql) before [warm.sql](../tests/performance/warm.sql). Both workloads appear in candidate CI results. Older reference builds only have the string workload.

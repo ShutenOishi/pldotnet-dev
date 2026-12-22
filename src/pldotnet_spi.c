@@ -174,7 +174,8 @@ static bool cacheable_statement(const char *sql) {
            pg_strncasecmp(s, "delete", 6) == 0) && s[6] && strchr(" \t\r\n", s[6])))
         return false;
     for (; *s; ++s) {
-        if (*s == '\'' || *s == ';' || (*s == '$' && !isdigit((unsigned char)s[1])))
+        if (*s == ';') return s[1 + strspn(s + 1, " \t\r\n")] == '\0';
+        if (*s == '\'' || (*s == '$' && !isdigit((unsigned char)s[1])))
             return false;
     }
     return true;

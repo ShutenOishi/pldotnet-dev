@@ -94,7 +94,7 @@ public static partial class Spi
     {
         ThrowIfCancellationRequested();
         if (!SpiSql.CanExecuteDirectly(sql))
-            throw new ArgumentException("Use an NpgsqlCommand for SQL containing @ or ;. Bind positional values with $1, $2, ...", nameof(sql));
+            throw new ArgumentException("Expected one statement with positional values ($1, $2, ...). Use an NpgsqlCommand for @ or embedded semicolons.", nameof(sql));
 
         for (int i = 0; i < parameters.Length; ++i)
         {
