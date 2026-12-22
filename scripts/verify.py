@@ -13,6 +13,8 @@ parser.add_argument("--xunit", action="store_true", help="also run the client te
 args = parser.parse_args()
 os.chdir(root)
 os.environ["PGCLIENTENCODING"] = "UTF8"
+# SPIIncTimestamptz compares a UTC instant with a timestamp without time zone.
+os.environ["PGTZ"] = "UTC"
 tfm = f"net{args.runtime}.0"
 fixture = Path("tests/csharp/DotNetTestProject")
 subprocess.run(["dotnet", "build", fixture, "-c", "Release", "-f", tfm], check=True)
