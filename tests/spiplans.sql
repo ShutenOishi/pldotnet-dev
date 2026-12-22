@@ -74,6 +74,33 @@ DO $$
     using var empty = new NpgsqlCommand("SELECT 1 WHERE false");
     if (n.ExecuteScalar() != DBNull.Value || empty.ExecuteScalar() != null) throw new Exception("null scalar");
 $$ LANGUAGE plcsharp;
+-- Count only our marked PG19 plan sources. This checks residency,
+-- independently of execution time or the size of a plan in bytes.
+SET LOCAL pldotnet.max_spi_plans = 3;
+DO $$
+    int total = 0;
+    for (var i = 0; i < 1000; ++i)
+    {
+        using var c = new NpgsqlCommand("SELECT $1::int + " + i + " /*plan_churn*/");
+        c.Parameters.AddWithValue(NpgsqlDbType.Integer, 1);
+        total += (int)c.ExecuteScalar()!;
+    }
+    if (total != 500500) throw new Exception("wrong evicted plan");
+$$ LANGUAGE plcsharp;
+DO $test$
+BEGIN
+    IF (SELECT count(*) FROM pg_backend_memory_contexts
+        WHERE name = 'CachedPlanSource' AND ident LIKE 'SELECT $1::int + %/*plan_churn*/%') <> 3
+    THEN RAISE EXCEPTION 'unexpected number of kept SPI plans'; END IF;
+END
+$test$;
 SET LOCAL pldotnet.max_spi_plans = 0;
 DO $$ BEGIN IF plan_sum(1) <> 71 THEN RAISE EXCEPTION 'one-shot'; END IF; END $$;
+DO $test$
+BEGIN
+    IF EXISTS (SELECT FROM pg_backend_memory_contexts
+               WHERE name = 'CachedPlanSource' AND ident LIKE 'SELECT $1::int + %/*plan_churn*/%')
+    THEN RAISE EXCEPTION 'disabled SPI cache still held plans'; END IF;
+END
+$test$;
 ROLLBACK;
