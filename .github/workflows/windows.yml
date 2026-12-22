@@ -4,6 +4,11 @@ on:
   push:
     branches: [modernize-efcore]
   workflow_dispatch:
+    inputs:
+      compare:
+        description: Also build and measure the original benchmark revision on the same runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,6 +51,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bison flex libxml2-dev libicu-dev zlib1g-dev
           ./scripts/linux-ci.sh
+      - name: Check out the pre-optimization benchmark
+        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
+        uses: actions/checkout@v7
+        with:
+          ref: 35837ce49d101bf3b9eb5b6d1fe7f1bdba579641
+          path: reference
+          persist-credentials: false
+      - name: Measure the reference on this runner
+        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
+        shell: pwsh
+        run: |
+          # Keep the reference outside the candidate's MSBuild and NuGet settings.
+          $base = Join-Path $env:RUNNER_TEMP 'pldotnet-base'
+          Copy-Item -Recurse reference $base
+          $env:GITHUB_SHA = git -C reference rev-parse HEAD
+          $summary = $env:GITHUB_STEP_SUMMARY
+          Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue
+          if ($IsWindows) {
+              & "$base/scripts/windows-ci.ps1" -Runtime $env:PLDOTNET_RUNTIME
+          } else {
+              bash "$base/scripts/linux-ci.sh"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Reference run failed" }
+          Copy-Item "$base/logs/benchmarks.json" logs/reference.json
+          $python = if ($IsWindows) { "python.exe" } else { "python3" }
+          & $python scripts/compare-benchmarks.py logs/reference.json logs/benchmarks.json |
+              Tee-Object -FilePath logs/comparison.md | Add-Content $summary
       - name: Preserve benchmarks, packages and logs
         if: always()
         uses: actions/upload-artifact@v7
