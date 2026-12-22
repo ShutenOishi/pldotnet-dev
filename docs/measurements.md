@@ -1,5 +1,18 @@
 # PL/C# measurements and engineering decisions
 
+## One EF context per PL/C# call
+
+[ef-context.sql](../tests/performance/ef-context.sql) compares rebuilding default options with `SpiDb.Configure(new DbContextOptionsBuilder<Store>()).Options` against the shared defaults returned by `SpiDb.Options<Store>()`. Both paths create a fresh context per SQL function call, run the same compiled parameterized count and dispose the context. Each warmed batch calls the function 500 times and must sum to 2,750. The [isolation check](../tests/efcore.sql) verifies that the contexts have separate connections and tracked objects, and a custom no-tracking builder leaves default tracking intact.
+
+Local Ubuntu x64 PG19.0 ReadyToRun. Three fresh backends per runtime each ran one warmup and nine checked rounds alternating the two paths. The medians below cover 27 batches per path. Allocation includes SQL-to-managed dispatch and disposal. This differs from the older 500-query test in a single context.
+
+| Runtime | Median ms, rebuilt → shared | Managed bytes/call, rebuilt → shared | Timing ranges in ms |
+| --- | ---: | ---: | --- |
+| .NET 11.0.0 | 108.66 → 75.32 | 67,945 → 44,401 | 61.67–526.99 → 38.92–309.14 |
+| .NET 10.0.16 | 98.83 → 74.04 | 65,769 → 43,153 | 57.99–397.54 → 35.72–282.80 |
+
+The allocation reduction is about 23 KB per call in this workload. The timing ranges overlap substantially. The default configuration is shared per context type within a backend. No context, tracked entities or SPI connection are pooled.
+
 ## Paired PG19 results through 333b652
 
 [Run 51197139617](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51197139617) tested `333b652` first and `118eb4a` second on each runner. Both used the same warm driver, EF fixture and PostgreSQL 19.0, with .NET 11.0.1 or 10.0.16. All four jobs passed the 569 database assertions, 436 xUnit tests and separate EF checks on both builds. [The job medians](phase5-ci.csv) include the PL/pgSQL and SQL controls and the EF workloads. Compare within a row. The two builds used separate clusters, the order was fixed and the candidate also measured three new API variants. Timings are report-only.

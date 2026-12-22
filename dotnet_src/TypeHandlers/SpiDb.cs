@@ -12,8 +12,17 @@ namespace PlDotNET.Handler;
 /// <summary>Configure Npgsql's PostgreSQL dialect for in-backend execution.</summary>
 public static class SpiDb
 {
-    public static DbContextOptions<T> Options<T>() where T : DbContext =>
-        Configure(new DbContextOptionsBuilder<T>()).Options;
+    // Keep configuration on the closed generic type, without a global
+    // dictionary rooting collectible user context types. A connection and
+    // change tracker still belong to each new DbContext instance.
+    private static class Defaults<T> where T : DbContext
+    {
+        internal static readonly DbContextOptions<T> Options =
+            Configure(new DbContextOptionsBuilder<T>()).Options;
+    }
+
+    /// <summary>Shared default options for this backend and context type.</summary>
+    public static DbContextOptions<T> Options<T>() where T : DbContext => Defaults<T>.Options;
 
     public static DbContextOptionsBuilder<T> Configure<T>(DbContextOptionsBuilder<T> builder)
         where T : DbContext

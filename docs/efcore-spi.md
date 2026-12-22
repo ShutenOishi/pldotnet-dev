@@ -70,6 +70,16 @@ A successful save releases only the inner subtransaction. The calling statement 
 
 The [pool hook guide](warmup.md#ef-core-and-jit) distinguishes wrapper compilation from building a model or warming a particular query. The [benchmark entry point](../tests/efbench/Bench.cs) reuses a model and compiled delegate with a fresh context per call.
 
+`SpiDb.Options<Store>()` reuses the default configuration for that context type in the backend. Create and dispose a fresh `Store` in each call. Each context still has its own change tracker and logical connection. The [fresh-context benchmark](../tests/performance/ef-context.sql) measures this usage separately from repeated queries in a single context.
+
+To customize a query-only context, start from a separate builder. This leaves default tracking unchanged for writes.
+
+```csharp
+var options = SpiDb.Configure(new DbContextOptionsBuilder<Store>())
+    .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking).Options;
+using var db = new Store(options);
+```
+
 For a hot, stable query use a static delegate alongside the context declaration, then call `CountAtLeast(db, minimum)` in the function.
 
 ```csharp

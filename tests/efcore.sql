@@ -9,7 +9,20 @@ CREATE TEMP TABLE ef_items (
 INSERT INTO ef_items ("Label", "Amount") VALUES ('caller', 7), (NULL, 2);
 
 CREATE FUNCTION ef_probe(minimum int, label text) RETURNS int LANGUAGE plcsharp STRICT AS $$
-    using var db = new Store(SpiDb.Options<Store>());
+    var defaults = SpiDb.Options<Store>();
+    using var db = new Store(defaults);
+    using (var second = new Store(SpiDb.Options<Store>()))
+    using (var custom = new Store(SpiDb.Configure(new DbContextOptionsBuilder<Store>())
+        .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking).Options))
+    {
+        second.Add(new Item { Label = "local" });
+        if (!ReferenceEquals(defaults, SpiDb.Options<Store>()) ||
+            ReferenceEquals(db.Database.GetDbConnection(), second.Database.GetDbConnection()) ||
+            db.ChangeTracker.HasChanges() || !second.ChangeTracker.HasChanges() ||
+            custom.ChangeTracker.QueryTrackingBehavior != QueryTrackingBehavior.NoTracking ||
+            db.ChangeTracker.QueryTrackingBehavior != QueryTrackingBehavior.TrackAll)
+            throw new Exception("shared defaults leaked state between contexts");
+    }
     var items = db.Set<Item>();
     if (db.Database.GetDbConnection() is not SpiConnection || db.Database.GetConnectionString() is { Length: > 0 })
         throw new Exception("expected a connection-string-free SPI context");
