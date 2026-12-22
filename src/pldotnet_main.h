@@ -177,6 +177,8 @@ extern PGDLLEXPORT Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
 extern PGDLLEXPORT Datum plcsharp_validator(PG_FUNCTION_ARGS);
 
 extern void pldotnet_SetDotNetMethods(void);
+extern void pldotnet_InitBackend(void);
+extern void pldotnet_SessionWarmup(const char *targets);
 
 /**
  * @brief Calls the "elog" function to report a message of PostgreSQL.

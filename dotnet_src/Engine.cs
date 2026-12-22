@@ -17,6 +17,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
@@ -102,6 +103,24 @@ namespace PlDotNET
             int num_output_values,
             IntPtr body,
             [MarshalAs(UnmanagedType.I1)] bool supportNullInput);
+
+        public delegate int DelPrepareHandler(uint id, [MarshalAs(UnmanagedType.I1)] bool trigger);
+
+        // Request JIT for the wrapper without invoking the function, model
+        // builders, iterators or static methods supplied by the application.
+        public static int PrepareHandler(uint id, bool trigger)
+        {
+            try
+            {
+                Delegate handler = trigger ? TrigBuiltCodeDict[id].UserProcedure : FuncBuiltCodeDict[id].UserProcedure;
+                RuntimeHelpers.PrepareMethod(handler.Method.MethodHandle);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                return Spi.Report(e);
+            }
+        }
 
         public unsafe delegate int DelRunUserFunction(
             uint functionId,

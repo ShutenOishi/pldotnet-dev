@@ -29,14 +29,23 @@ def psql(*extra):
 psql("-c", """BEGIN;
     CREATE EXTENSION pldotnet VERSION '0.9';
     ALTER EXTENSION pldotnet UPDATE TO '0.10';
+    ALTER EXTENSION pldotnet UPDATE TO '0.11';
     DO $$ BEGIN
-        IF (SELECT extversion FROM pg_extension WHERE extname = 'pldotnet') <> '0.10'
+        IF (SELECT extversion FROM pg_extension WHERE extname = 'pldotnet') <> '0.11'
+           OR to_regprocedure('pldotnet.plcsharp_warmup(regprocedure[])') IS NULL
            OR (SELECT lanpltrusted FROM pg_language WHERE lanname = 'plcsharp') THEN
             RAISE EXCEPTION 'extension upgrade failed';
         END IF;
     END $$;
     ROLLBACK""")
 psql("-f", "tests/smoke.sql")
+psql("-c", """SET check_function_bodies = off;
+    CREATE FUNCTION warm_invalid() RETURNS integer LANGUAGE plcsharp AS 'invalid C#';
+    CREATE FUNCTION warm_throw() RETURNS integer LANGUAGE plcsharp AS 'throw new Exception("never warm by invoking");'""")
+subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-f", "tests/warmup.sql"], check=True,
+               env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
+                    "-c pldotnet.max_cached_functions=2 -c pldotnet.warmup=public.smoke_add(int,int);"
+                    "public.missing();public.warm_invalid();public.warm_throw()"})
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")
 psql("-f", "tests/privileges.sql")

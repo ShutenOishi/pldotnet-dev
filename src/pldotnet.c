@@ -15,17 +15,16 @@
 
 #include "pldotnet_main.h"
 #include "pldotnet_spi.h"
+#include <access/xact.h>
 
 int pldotnet_max_cached_functions;
+static char *warmup;
 
 PG_MODULE_MAGIC;
 
 PGDLLEXPORT void _PG_init(void);
 
 void _PG_init(void) {
-    HASHCTL ctl = {0};
-
-    pldotnet_SetDotNetMethods();
     DefineCustomIntVariable("pldotnet.max_spi_rows",
         "Maximum rows buffered per SPI statement.", NULL, &pldotnet_max_spi_rows,
         100000, 1, 10000000, PGC_SUSET, 0, NULL, NULL, NULL);
@@ -33,6 +32,27 @@ void _PG_init(void) {
         "Maximum distinct compiled function OIDs in a backend.", NULL,
         &pldotnet_max_cached_functions, 1024, 1, 100000, PGC_SUSET, 0, NULL, NULL, NULL);
 
+    DefineCustomStringVariable("pldotnet.warmup",
+        "Semicolon-separated function signatures to prepare during session preload.",
+        NULL, &warmup, "", PGC_SUSET, 0, NULL, NULL, NULL);
+
+    /* A forked backend can inherit this library. Never initialize hostfxr,
+     * backend state or any managed threads during shared preload. */
+    if (process_shared_preload_libraries_in_progress)
+        return;
+    if (IsInitProcessingMode() && IsTransactionState())
+        pldotnet_SessionWarmup(warmup);
+    else
+        pldotnet_InitBackend();
+}
+
+void pldotnet_InitBackend(void) {
+    HASHCTL ctl = {0};
+
+    if (procedures) return;
+    if (IsPostmasterEnvironment && !IsUnderPostmaster)
+        elog(ERROR, "pldotnet: CLR startup requires a backend");
+    pldotnet_SetDotNetMethods();
     ctl.keysize = sizeof(Oid);
     ctl.entrysize = sizeof(pldotnet_CacheEntry);
     procedures = hash_create("pldotnet functions", 32, &ctl,

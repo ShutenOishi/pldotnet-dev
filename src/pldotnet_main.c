@@ -15,7 +15,12 @@
 
 #include "pldotnet_main.h"
 #include "pldotnet_spi.h"
+#include <access/xact.h>
+#include <catalog/pg_namespace_d.h>
+#include <commands/proclang.h>
 #include <lib/stringinfo.h>
+#include <utils/acl.h>
+#include <utils/resowner.h>
 
 #define ASSERT(x)                                                        \
     if (!(x)) {                                                          \
@@ -31,6 +36,10 @@
 PG_FUNCTION_INFO_V1(plcsharp_call_handler);
 PG_FUNCTION_INFO_V1(plcsharp_inline_handler);
 PG_FUNCTION_INFO_V1(plcsharp_validator);
+PG_FUNCTION_INFO_V1(plcsharp_warmup);
+
+#define MAX_WARMUP_TARGETS 64
+static int (CORECLR_DELEGATE_CALLTYPE *prepare_handler)(Oid, bool);
 
 /*
  * START: declaring variables
@@ -290,6 +299,7 @@ void pldotnet_SetDotNetMethods(void) {
     run_user_function = (run_user_fn)BIND(RunUserFunction);
     run_user_trigger = (run_user_tg_fn)BIND(RunUserTFunction);
     unload_assemblies = (unload_assemblies_fn)BIND(UnloadAssemblies);
+    prepare_handler = (int (CORECLR_DELEGATE_CALLTYPE *)(Oid, bool))BIND(PrepareHandler);
 #undef BIND
 }
 
@@ -301,6 +311,7 @@ static Datum pldotnet_generic_handler(FunctionCallInfo fcinfo, bool is_inline) {
     bool nonatomic = fcinfo->context && IsA(fcinfo->context, CallContext) &&
                      !castNode(CallContext, fcinfo->context)->atomic;
 
+    pldotnet_InitBackend();
     if (SPI_connect_ext(nonatomic ? SPI_OPT_NONATOMIC : 0) != SPI_OK_CONNECT)
         elog(ERROR, "SPI_connect failed");
 
@@ -320,10 +331,118 @@ static Datum pldotnet_validator(FunctionCallInfo fcinfo) {
         !check_function_bodies)
         PG_RETURN_VOID();
 
+    pldotnet_InitBackend();
     proc = pldotnet_GetPostgresHeapTuple(funcoid);
     pldotnet_GetFunctionDecl(funcoid, fcinfo, proc, false, true, &decl);
     pldotnet_ReleasePostgresHeapTuple(proc);
     PG_RETURN_VOID();
+}
+
+/* Use the normal pg_proc version check, including after CREATE OR REPLACE
+ * and rollback. No SQL arguments are constructed and no routine is invoked. */
+static void warm_function(Oid oid) {
+    HeapTuple proc = pldotnet_GetPostgresHeapTuple(oid);
+    Form_pg_proc form = (Form_pg_proc)GETSTRUCT(proc);
+    pldotnet_UserFunctionDeclaration decl = {0};
+
+    if (form->prolang != get_language_oid("plcsharp", false) ||
+        !superuser_arg(form->proowner) ||
+        object_aclcheck(ProcedureRelationId, oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
+        object_aclcheck(NamespaceRelationId, form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
+        ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+            errmsg("warmup requires an executable, superuser-owned PL/C# routine")));
+    pldotnet_GetFunctionDecl(oid, NULL, proc, false, false, &decl);
+    pldotnet_CheckManagedResult(prepare_handler(oid, form->prorettype == TRIGGEROID));
+    ReleaseSysCache(proc);
+}
+
+/* Session startup has no outer query error handler. Give runtime startup
+ * and each target independent resource owners and memory contexts. */
+static bool try_warmup(Oid oid, const char *signature, bool runtime) {
+    MemoryContext caller = CurrentMemoryContext;
+    ResourceOwner owner = CurrentResourceOwner;
+    int nesting = GetCurrentTransactionNestLevel();
+    volatile bool ok = false;
+
+    PG_TRY();
+    {
+        BeginInternalSubTransaction(NULL);
+        if (runtime)
+            pldotnet_InitBackend();
+        else {
+            if (signature)
+                oid = DatumGetObjectId(DirectFunctionCall1(regprocedurein,
+                                                           CStringGetDatum(signature)));
+            warm_function(oid);
+        }
+        ReleaseCurrentSubTransaction();
+        ok = true;
+    }
+    PG_CATCH();
+    {
+        ErrorData *err;
+
+        MemoryContextSwitchTo(caller);
+        err = CopyErrorData();
+        FlushErrorState();
+        if (GetCurrentTransactionNestLevel() > nesting)
+            RollbackAndReleaseCurrentSubTransaction();
+        MemoryContextSwitchTo(caller);
+        CurrentResourceOwner = owner;
+        if (err->sqlerrcode == ERRCODE_QUERY_CANCELED ||
+            err->sqlerrcode == ERRCODE_ADMIN_SHUTDOWN)
+            ReThrowError(err);
+        ereport(WARNING, (errmsg("PL/C# warmup skipped %s: %s",
+                                 runtime ? "runtime" : "function", err->message)));
+        FreeErrorData(err);
+    }
+    PG_END_TRY();
+    MemoryContextSwitchTo(caller);
+    CurrentResourceOwner = owner;
+    return ok;
+}
+
+void pldotnet_SessionWarmup(const char *targets) {
+    char *list, *item;
+    int count = 0;
+
+    if (!try_warmup(InvalidOid, NULL, true) || !targets || !*targets)
+        return;
+    list = pstrdup(targets);
+    item = list;
+    while (item && *item) {
+        char *end = strchr(item, ';');
+
+        if (++count > MAX_WARMUP_TARGETS) {
+            elog(WARNING, "PL/C# session warmup limited to %d entries", MAX_WARMUP_TARGETS);
+            break;
+        }
+        if (end) *end++ = '\0';
+        try_warmup(InvalidOid, item, false);
+        item = end;
+    }
+    pfree(list);
+}
+
+Datum plcsharp_warmup(PG_FUNCTION_ARGS) {
+    ArrayType *targets;
+    Datum *entries;
+    bool *nulls;
+    int n, ready = 0;
+
+    pldotnet_InitBackend();
+    if (PG_ARGISNULL(0)) PG_RETURN_INT32(0);
+    targets = PG_GETARG_ARRAYTYPE_P(0);
+    if (ArrayGetNItems(ARR_NDIM(targets), ARR_DIMS(targets)) > MAX_WARMUP_TARGETS)
+        ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                        errmsg("PL/C# warmup accepts at most %d entries", MAX_WARMUP_TARGETS)));
+    deconstruct_array(targets, REGPROCEDUREOID, sizeof(Oid), true, TYPALIGN_INT,
+                      &entries, &nulls, &n);
+    for (int i = 0; i < n; ++i) {
+        if (!nulls[i] && try_warmup(DatumGetObjectId(entries[i]), NULL, false))
+            ++ready;
+    }
+    PG_RETURN_INT32(ready);
 }
 
 static void srf_MemoryContextCallback(void *cbdp) {
