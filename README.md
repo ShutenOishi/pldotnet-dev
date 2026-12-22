@@ -26,7 +26,7 @@ For byte-oriented text functions, [opt into UTF-8 spans](docs/deployment.md#utf-
 
 ## Faster first calls
 
-For a pool, run `SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);` on each new physical connection. [Session preload and authenticated assembly caching](docs/warmup.md) are optional. Existing databases need the [0.11 catalog update](docs/windows-support.md#files-and-upgrade) for the SQL hook.
+For a pool, run `SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure]);` on each new physical connection. [Session preload and authenticated assembly caching](docs/warmup.md) are optional. With the [0.12 catalog update](docs/windows-support.md#files-and-upgrade), `SELECT pldotnet.plcsharp_warmup_all();` prepares all eligible PL/C# functions in the database. Pass a schema name to narrow the selection.
 
 ## Query the current session
 

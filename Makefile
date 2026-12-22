@@ -16,7 +16,7 @@ PKG_LIBDIR = $(shell $(PG_CONFIG) --pkglibdir)
 
 MODULE_big = pldotnet
 EXTENSION = pldotnet
-DATA = pldotnet--0.9.sql pldotnet--0.10.sql pldotnet--0.9--0.10.sql pldotnet--0.11.sql pldotnet--0.10--0.11.sql
+DATA = pldotnet--0.9.sql pldotnet--0.10.sql pldotnet--0.9--0.10.sql pldotnet--0.11.sql pldotnet--0.10--0.11.sql pldotnet--0.11--0.12.sql
 DOCS = LICENSE NOTICE
 
 OBJS = src/pldotnet_hostfxr.o src/pldotnet.o src/pldotnet_conversions.o src/pldotnet_main.o src/pldotnet_spi.o

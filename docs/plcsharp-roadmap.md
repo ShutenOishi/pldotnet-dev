@@ -8,12 +8,12 @@
 | --- | --- | --- |
 | Display name | PL/C# based on PL/.NET | Confirm name, visual identity and attribution. The existing PL/.NET artwork identifies the original project. |
 | Repository | `ShutenOishi/pldotnet-dev` | Keep it unchanged pending the owner's discussion with the original project. |
-| PostgreSQL extension | `CREATE EXTENSION pldotnet`, catalog version `0.11` | Choose whether to retain `pldotnet` or introduce `plcsharp` as a separate extension. |
+| PostgreSQL extension | `CREATE EXTENSION pldotnet`, catalog version `0.12` | Choose whether to retain `pldotnet` or introduce `plcsharp` as a separate extension. |
 | SQL language | `LANGUAGE plcsharp`, untrusted | Retain the language name so stored definitions stay valid. |
 | PGXN distribution | Unpublished | Candidates include `plcsharp`, `pldotnet_csharp` and `plcsharp_spi`. Availability and ownership have not been checked. |
 | Native module and assemblies | `$libdir/pldotnet`, `PlDotNET.*` | Keep stable until binary compatibility and migration plans are reviewed. |
 
-Preserving the existing extension name is the simplest first migration. The `0.9--0.10` script changes the recorded version without changing the handler signatures. It covers the C#-only 0.9 catalog. The next script, `0.10--0.11`, adds the [warmup API](warmup.md). A multi-language installation with F# dependencies needs a separate inventory and migration plan. Replacing files while a CLR is loaded is unsafe. Use a stopped server, a tested backup and a staging restore before upgrades.
+Preserving the existing extension name is the simplest first migration. The `0.9--0.10` script changes the recorded version without changing the handler signatures. It covers the C#-only 0.9 catalog. The next script, `0.10--0.11`, adds the [warmup API](warmup.md). The `0.11--0.12` script adds explicit [schema and database warmup](warmup.md#warm-a-schema-or-database). A multi-language installation with F# dependencies needs a separate inventory and migration plan. Replacing files while a CLR is loaded is unsafe. Use a stopped server, a tested backup and a staging restore before upgrades.
 
 If the owner chooses a separate extension, first design how it takes ownership of existing objects, their OIDs, dependencies, grants and dumps. Two packages cannot independently create the same globally named procedural language in one database. Do not drop a language with `CASCADE` to migrate users. Test restore and rollback with functions, triggers, dependent views, roles and old DLLs. Include the new per-runtime DLL allowlist in the migration.
 

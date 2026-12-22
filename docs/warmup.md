@@ -2,7 +2,7 @@
 
 By default each PostgreSQL backend starts its own CLR when the native extension loads and compiles each function on demand. No disk cache, login hook or server restart is required for normal use. The validator can also compile a function at creation in the current backend. A different backend still has its own CLR, delegates, EF services and JIT code.
 
-For an existing installation, deploy matching native and managed binaries with the server stopped, then run `ALTER EXTENSION pldotnet UPDATE TO '0.11';` in each database. Fresh installations still use `CREATE EXTENSION pldotnet;`. See [deployment and privileges](deployment.md) and the [timings and measurement boundaries](measurements.md).
+For an existing installation, deploy matching native and managed binaries with the server stopped, then run `ALTER EXTENSION pldotnet UPDATE TO '0.12';` in each database. Fresh installations still use `CREATE EXTENSION pldotnet;`. See [deployment and privileges](deployment.md) and the [timings and measurement boundaries](measurements.md).
 
 ## A pool hook
 
@@ -16,23 +16,30 @@ The result is the number of successfully prepared entries, including cache hits.
 
 * The SQL function is security invoker with public execution revoked. Grant schema usage and execution explicitly to a pool role if needed. Each target must be a superuser-owned PL/C# routine that the current user may execute in a schema they can use.
 * Pass up to 64 entries. NULL elements are skipped. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
-* Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. To opt into a broader warmup, explicitly select the routines you want. Inspect the list before deploying. There is no automatic scan at login.
+* Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. For a pool role, grant `USAGE` on schema `pldotnet` and `EXECUTE` on `pldotnet.plcsharp_warmup(regprocedure[])`.
+
+## Warm a schema or database
+
+Version 0.12 adds an explicit bulk hook. Choose one call per backend.
+
+```sql
+-- All eligible functions in the app schema
+SELECT pldotnet.plcsharp_warmup_all('app');
+
+-- All eligible functions in this database
+SELECT pldotnet.plcsharp_warmup_all();
+```
+
+The hook scans PL/C# functions in OID order, including overloads. It excludes procedures, non-superuser owners, inaccessible schemas and functions the caller cannot execute. A NULL schema selects the whole database. A nonexistent schema name fails during conversion to `regnamespace`. No target function is invoked. As with an explicit list, preparing a wrapper may load a DLL. Use only reviewed code.
+
+The return value counts successful preparations, including cache hits. Empty selections return zero. The hook sends groups of at most 64 entries through the existing warmup API. A bad definition or full backend cache generates a warning per skipped target. Check the warnings and cache limit when the count is smaller than expected. Login preload still uses an explicit list.
+
+Both hooks run as the caller and have public execution revoked. To allow a pool role to use bulk warmup, grant access to both.
 
 ```sql
 GRANT USAGE ON SCHEMA pldotnet TO app_reader;
-GRANT EXECUTE ON FUNCTION pldotnet.plcsharp_warmup(regprocedure[]) TO app_reader;
-
--- In the application database, prepare up to 64 eligible functions.
-SELECT pldotnet.plcsharp_warmup(ARRAY(
-    SELECT p.oid::regprocedure
-    FROM pg_catalog.pg_proc AS p
-    JOIN pg_catalog.pg_language AS l ON l.oid = p.prolang
-    JOIN pg_catalog.pg_roles AS r ON r.oid = p.proowner
-    WHERE l.lanname = 'plcsharp' AND r.rolsuper AND p.prokind = 'f'
-      AND has_schema_privilege(p.pronamespace, 'USAGE')
-      AND has_function_privilege(p.oid, 'EXECUTE')
-    ORDER BY p.oid LIMIT 64
-));
+GRANT EXECUTE ON FUNCTION pldotnet.plcsharp_warmup(regprocedure[]),
+    pldotnet.plcsharp_warmup_all(regnamespace) TO app_reader;
 ```
 
 Compilation spends CPU and memory even when the client never runs the function. A transaction pool needs a hook on the server connection. A statement on a random client connection warms only its assigned backend.

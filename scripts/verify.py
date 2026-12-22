@@ -30,9 +30,11 @@ psql("-c", """BEGIN;
     CREATE EXTENSION pldotnet VERSION '0.9';
     ALTER EXTENSION pldotnet UPDATE TO '0.10';
     ALTER EXTENSION pldotnet UPDATE TO '0.11';
+    ALTER EXTENSION pldotnet UPDATE TO '0.12';
     DO $$ BEGIN
-        IF (SELECT extversion FROM pg_extension WHERE extname = 'pldotnet') <> '0.11'
+        IF (SELECT extversion FROM pg_extension WHERE extname = 'pldotnet') <> '0.12'
            OR to_regprocedure('pldotnet.plcsharp_warmup(regprocedure[])') IS NULL
+           OR to_regprocedure('pldotnet.plcsharp_warmup_all(regnamespace)') IS NULL
            OR (SELECT lanpltrusted FROM pg_language WHERE lanname = 'plcsharp') THEN
             RAISE EXCEPTION 'extension upgrade failed';
         END IF;
@@ -46,6 +48,7 @@ subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-f", "tests/warmup.sql
                env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
                     "-c pldotnet.max_cached_functions=2 -c pldotnet.warmup=public.smoke_add(int,int);"
                     "public.missing();public.warm_invalid();public.warm_throw()"})
+psql("-f", "tests/warmup-all.sql")
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")
 psql("-f", "tests/spiplans.sql")

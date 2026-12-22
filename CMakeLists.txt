@@ -51,5 +51,5 @@ add_custom_target(managed ALL
 install(TARGETS pldotnet LIBRARY DESTINATION lib RUNTIME DESTINATION lib)
 install(FILES "${host}/nethost.dll" DESTINATION bin)
 install(FILES LICENSE NOTICE DESTINATION share/doc/pldotnet)
-install(FILES pldotnet.control pldotnet--0.9.sql pldotnet--0.10.sql pldotnet--0.9--0.10.sql pldotnet--0.11.sql pldotnet--0.10--0.11.sql DESTINATION share/extension)
+install(FILES pldotnet.control pldotnet--0.9.sql pldotnet--0.10.sql pldotnet--0.9--0.10.sql pldotnet--0.11.sql pldotnet--0.10--0.11.sql pldotnet--0.11--0.12.sql DESTINATION share/extension)
 install(DIRECTORY "${CMAKE_BINARY_DIR}/managed/" DESTINATION lib/pldotnet-managed)
