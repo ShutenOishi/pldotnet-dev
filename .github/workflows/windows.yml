@@ -105,6 +105,10 @@ jobs:
             runtime: '11'
           - pg: 18
             runtime: '10'
+          - pg: 16
+            runtime: '11'
+          - pg: 16
+            runtime: '10'
           - pg: 17
             runtime: '11'
           - pg: 17
@@ -149,6 +153,10 @@ jobs:
           - pg: 18
             runtime: '11'
           - pg: 18
+            runtime: '10'
+          - pg: 16
+            runtime: '11'
+          - pg: 16
             runtime: '10'
           - pg: 17
             runtime: '11'
