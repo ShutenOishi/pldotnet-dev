@@ -140,6 +140,7 @@ static void init_settings(void) {
     CacheRegisterRelcacheCallback(relation_changed, (Datum)0);
     CacheRegisterSyscacheCallback(PROCOID, catalog_changed, (Datum)0);
     CacheRegisterSyscacheCallback(TYPEOID, catalog_changed, (Datum)0);
+    CacheRegisterSyscacheCallback(COLLOID, catalog_changed, (Datum)0);
 }
 
 static void check_plan_context(void) {

@@ -255,6 +255,44 @@ END
 $test$;
 ROLLBACK;
 
+-- A new collation can shadow a name without changing the old collation.
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+CREATE SCHEMA cmp_first;
+CREATE SCHEMA cmp_second;
+SET LOCAL search_path = cmp_first, cmp_second, public;
+CREATE COLLATION cmp_second.myorder FROM "C";
+CREATE FUNCTION public.plan_coll() RETURNS int LANGUAGE plcsharp AS $$
+    return (int)Spi.ExecuteScalar("SELECT pg_collation_for($1 COLLATE myorder)::regcollation::oid::int",
+                                   (NpgsqlDbType.Text, "abc"))!;
+$$;
+DO $test$
+BEGIN
+    IF plan_coll() IS DISTINCT FROM 'cmp_second.myorder'::regcollation::oid::int
+       OR plan_coll() IS DISTINCT FROM 'cmp_second.myorder'::regcollation::oid::int THEN
+        RAISE EXCEPTION 'initial collation';
+    END IF;
+END
+$test$;
+SAVEPOINT before_shadow;
+CREATE COLLATION cmp_first.myorder FROM "POSIX";
+DO $test$
+BEGIN
+    IF plan_coll() IS DISTINCT FROM 'cmp_first.myorder'::regcollation::oid::int THEN
+        RAISE EXCEPTION 'cached query ignored new collation earlier in search_path';
+    END IF;
+END
+$test$;
+ROLLBACK TO SAVEPOINT before_shadow;
+DO $test$
+BEGIN
+    IF plan_coll() IS DISTINCT FROM 'cmp_second.myorder'::regcollation::oid::int THEN
+        RAISE EXCEPTION 'cached query retained rolled-back collation';
+    END IF;
+END
+$test$;
+ROLLBACK;
+
 -- A by-value scalar need not build an SPI tuple table. Wider and by-reference
 -- results still need the normal receiver, even when the SQL text is unchanged.
 BEGIN;

@@ -106,8 +106,28 @@ END
 $test$;
 RESET statement_timeout;
 DO $test$
+DECLARE
+    contexts_before int;
+    contexts_after int;
 BEGIN
     IF query_int(41) IS DISTINCT FROM 42 THEN RAISE EXCEPTION 'post-timeout query failed'; END IF;
+    SELECT count(*) INTO contexts_before FROM pg_backend_memory_contexts
+        WHERE name IN ('SPI TupTable', 'SPI Proc', 'SPI Exec');
+    FOR i IN 1..256 LOOP
+        BEGIN
+            PERFORM query_int(-2);
+            RAISE EXCEPTION 'expected late error';
+        EXCEPTION WHEN division_by_zero THEN NULL;
+        END;
+        IF query_nested() IS DISTINCT FROM 42 OR query_text(2, 'ab') IS DISTINCT FROM 'abab' THEN
+            RAISE EXCEPTION 'failed to recover in iteration %', i;
+        END IF;
+    END LOOP;
+    SELECT count(*) INTO contexts_after FROM pg_backend_memory_contexts
+        WHERE name IN ('SPI TupTable', 'SPI Proc', 'SPI Exec');
+    IF contexts_after > contexts_before THEN
+        RAISE EXCEPTION 'SPI contexts grew from % to %', contexts_before, contexts_after;
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_backend_memory_contexts
                    WHERE name = 'CachedPlanSource' AND ident LIKE 'SELECT $1 + i FROM generate_series%') THEN
         RAISE EXCEPTION 'query error left plan cache disabled';
