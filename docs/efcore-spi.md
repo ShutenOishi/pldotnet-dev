@@ -60,7 +60,7 @@ A successful save releases only the inner subtransaction. The calling statement 
 
 ## Limits and cancellation
 
-- Prefer synchronous EF calls. The task-returning methods tested here complete work synchronously on the backend thread. No asynchronous I/O, background work, concurrent context use or parallel queries are provided. A continuation which changes threads cannot call SPI. Never retain a context, connection, reader or queryable between SQL invocations.
+- Prefer synchronous EF calls. The task-returning methods tested here complete work synchronously on the backend thread. No asynchronous I/O, background work, concurrent context use or parallel queries are provided. A continuation which changes threads cannot call SPI. Dispose each context or lease before returning. Never retain a reference to a context, connection, reader or queryable between SQL invocations.
 - Set `statement_timeout` **before** calling the function. PostgreSQL checks cancellation inside SPI. Call `Spi.ThrowIfCancellationRequested()` in bounded CPU loops. The adapter polls while copying results and checks pending interrupts after managed calls. PostgreSQL cancellations surface as `57014`. Managed tokens are checked between save statements and batches, and before releasing the save scope. They cannot preempt a running SPI call or arbitrary C# code. `DbCommand.Cancel` and client command timeouts are unsupported.
 - Results are buffered. Bound both row count and row width. Use `Take`, selective projections and server-side aggregates. The [resource settings](deployment.md) limit rows per statement and distinct cached function OIDs. They do not cap total managed or native memory.
 - Use mapped CLR types from [the handlers](../dotnet_src/TypeHandlers/Handler.cs). The EF suite exercises integer, nullable text, UUID, date, boolean and bytea. The SPI suite covers additional types independently. EF mappings that require Npgsql wire readers or unmapped OIDs can fail. In particular `numeric`, `jsonb`, provider-specific spatial plugins, user enums, multiranges and arbitrary custom PostgreSQL types are outside this EF contract. Cast to a supported type explicitly where appropriate.
@@ -87,5 +87,20 @@ For a hot, stable query use a static delegate alongside the context declaration,
 private static readonly Func<Store, int, int> CountAtLeast =
     EF.CompileQuery((Store db, int n) => db.Set<Item>().Count(i => i.Amount >= n));
 ```
+
+### Opt-in context pooling
+
+For frequent calls with a **stateless** context like the `Store` above, rent a context for the duration of the call. The [compiled count example](../tests/performance/ef-pool.sql) uses this pattern.
+
+```csharp
+using var db = SpiDb.Rent<Store>();
+return CountAtLeast(db, minimum);
+```
+
+Use a public constructor accepting `DbContextOptions<Store>`. The backend keeps up to one idle context per type through EF's `PooledDbContextFactory`. A nested rental gets a separate instance. Disposal returns the lease and EF resets the tracker and logical connection. Ordinary `Options<T>()` and `NoTrackingOptions<T>()` remain independent. There is no pool of network connections.
+
+**SQL callers and roles can change between leases.** EF does not clear your fields or run `OnConfiguring` on each rental. Use a fresh context for per-caller configuration, tenant or role state, custom interceptors, or any mutable state you cannot reset. Never retain a lease or anything tied to it after disposal. Pass query values as parameters. See the [reset and failed-save tests](../tests/efcore.sql) and [paired measurements](measurements.md#context-pooling).
+
+### Compiled models
 
 For a prebuilt model, use a design-time context from the same target and EF version. Generate with `dotnet ef dbcontext optimize` and build the generated files into the function DLL. EF discovers the generated model, or use `SpiDb.Configure(new DbContextOptionsBuilder<Store>()).UseModel(Generated.StoreModel.Instance).Options`. Regenerate when the schema, mappings or target changes. See the [benchmark project](../tests/efbench) and [measurements](measurements.md). No generated model is shared across unrelated functions. Inline contexts use EF's runtime model by default. See [EF performance guidance](https://learn.microsoft.com/en-us/ef/core/performance/advanced-performance-topics) for compiled-model restrictions.

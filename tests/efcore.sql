@@ -169,3 +169,58 @@ DO $$
     }
 $$ LANGUAGE plcsharp;
 ROLLBACK;
+
+-- Rent a stateless context across SQL invocations. EF resets its tracker
+-- after disposal, including after a failed save. Active leases cannot alias.
+BEGIN;
+CREATE TEMP TABLE lease_items ("Id" int PRIMARY KEY, "Amount" int NOT NULL UNIQUE);
+INSERT INTO lease_items VALUES (1, 42);
+CREATE FUNCTION lease_probe(mode int) RETURNS uuid LANGUAGE plcsharp STRICT AS $$
+    using var db = SpiDb.Rent<Store>();
+    if (db.ChangeTracker.Entries().Any() || !db.ChangeTracker.AutoDetectChangesEnabled ||
+        db.ChangeTracker.QueryTrackingBehavior != QueryTrackingBehavior.TrackAll ||
+        db.Database.GetDbConnection().State != ConnectionState.Closed)
+        throw new Exception("pooled state leaked");
+    if (db.Set<Item>().Single().Amount != 42 + mode) throw new Exception("stale tracked entity");
+    if (mode == 0)
+    {
+        db.Add(new Item { Id = 2, Amount = 42 });
+        try { db.SaveChanges(); throw new Exception("expected conflict"); }
+        catch (DbUpdateException e) when (e.GetBaseException() is PostgresException { SqlState: "23505" }) { }
+        db.ChangeTracker.AutoDetectChangesEnabled = false;
+        db.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
+        db.Database.OpenConnection();
+    }
+    else
+    {
+        using var other = SpiDb.Rent<Store>();
+        if (ReferenceEquals(other, db) || other.ChangeTracker.Entries().Any() ||
+            ReferenceEquals(db.Database.GetDbConnection(), other.Database.GetDbConnection()))
+            throw new Exception("concurrent leases alias");
+        using var ordinary = new Store(SpiDb.Options<Store>());
+        if (ordinary.Set<Item>().Count() != 1) throw new Exception("ordinary context after rent");
+    }
+    return db.ContextId.InstanceId;
+
+// plcsharp-members
+    public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder model) =>
+            model.Entity<Item>().ToTable("lease_items", "pg_temp");
+    }
+    public sealed class Item
+    {
+        public int Id { get; set; }
+        public int Amount { get; set; }
+    }
+$$;
+DO $test$
+DECLARE
+    first_id uuid := lease_probe(0);
+BEGIN
+    UPDATE lease_items SET "Amount" = 43;
+    IF first_id IS DISTINCT FROM lease_probe(1) THEN RAISE EXCEPTION 'no context reuse'; END IF;
+    RAISE NOTICE 'PASS EF pooled lease reset, independent active contexts and failed-save recovery';
+END
+$test$;
+ROLLBACK;

@@ -1,5 +1,18 @@
 # PL/C# measurements and engineering decisions
 
+## Context pooling
+
+[The pool workload](../tests/performance/ef-pool.sql) compares a fresh `new Store(SpiDb.Options<Store>())` with `SpiDb.Rent<Store>()` on the same build. Each SQL-to-C# call acquires and disposes a context around one parameterized compiled count. Each side checks a sum of 2,750 across 500 calls. After loading [scalars.sql](../tests/performance/scalars.sql), run `psql -XwqAt -v pool=1 -f tests/performance/ef-context.sql` in the benchmark database. CI reports this pair as `ef_pool` when the revision includes the pool fixture.
+
+Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun. Three fresh backends per runtime each ran one warmup and nine measured rounds, alternating the two variants in the same transaction. Medians and ranges cover 27 rounds per side.
+
+| Runtime | Fresh → pooled ms | Fresh → pooled range in ms | Managed bytes per invocation |
+| --- | ---: | ---: | ---: |
+| .NET 11.0.0 | 228.141 → 14.527 | 61.580–785.563 → 10.636–77.604 | 45,185 → 2,216 |
+| .NET 10.0.16 | 176.080 → 11.389 | 54.527–532.346 → 10.266–74.081 | 43,886 → 2,232 |
+
+Each session had a lower pooled median. The large spread makes the size of the timing gain host-dependent. This workload includes context acquisition and SQL dispatch. The first and warm LINQ measurements below use a single ordinary context. [Pooling requires a stateless context](efcore-spi.md#opt-in-context-pooling).
+
 ## EF reader and statement binding after `9c2f5c9`
 
 A local allocation probe reused one logical connection and issued 1,000 fresh commands per round for `SELECT @p::int AS value`. It set a different integer each time and checked the sum. On both runtimes the warm reader, including execution and reading the integer, fell from 232 to 168 bytes per query. The command and parameter still cost 168 and 360 bytes. One-cell results now store the column and value directly. For repeated named modifications the adapter can also [bind a smaller range per statement](efcore-spi.md#what-runs-in-the-backend).

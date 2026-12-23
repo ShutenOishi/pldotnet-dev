@@ -34,6 +34,24 @@ public static class SpiDb
     /// <summary>Shared options for queries that do not need change tracking.</summary>
     public static DbContextOptions<T> NoTrackingOptions<T>() where T : DbContext => NoTracking<T>.Options;
 
+    private static class Pool<T> where T : DbContext
+    {
+        // EF freezes the options used for pooling. Leave the ordinary
+        // defaults independent. Retain at most one idle context per type.
+        internal static readonly PooledDbContextFactory<T> Factory =
+            new(Configure(new DbContextOptionsBuilder<T>()).Options, poolSize: 1);
+    }
+
+    /// <summary>
+    /// Rent a stateless context for this invocation. Dispose it before returning.
+    /// EF resets its own state, but custom fields can survive across SQL callers.
+    /// </summary>
+    public static T Rent<T>() where T : DbContext
+    {
+        Spi.CheckSession();
+        return Pool<T>.Factory.CreateDbContext();
+    }
+
     public static DbContextOptionsBuilder<T> Configure<T>(DbContextOptionsBuilder<T> builder)
         where T : DbContext
     {

@@ -223,6 +223,10 @@ def main():
         for fixture in ("warm.sql", "scalar-rows.sql", "ef-context.sql", "ef-save.sql"):
             output = psql("-f", Path("tests/performance") / fixture)
             samples.extend(sample(*line.split("|")) for line in output.splitlines())
+        # Only revisions with SpiDb.Rent ship the optional context fixture.
+        if Path("tests/performance/ef-pool.sql").is_file():
+            output = psql("-v", "pool=1", "-f", "tests/performance/ef-context.sql")
+            samples.extend(sample(*line.split("|")) for line in output.splitlines())
         samples.extend(ef(installed))
         samples.extend(startup())
     finally:
