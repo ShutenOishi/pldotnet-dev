@@ -227,6 +227,58 @@ DO $$
     catch (IndexOutOfRangeException) { }
 $$ LANGUAGE plcsharp;
 
+-- Exercise the one-column INT4 reader on either side of its small-result path.
+DO $$
+    foreach (int n in new[] { 0, 1, 2, 3, 10, 63, 64, 65 })
+    foreach (bool nullTail in new[] { false, true })
+    {
+        using var command = new NpgsqlCommand(
+            "SELECT CASE WHEN i % 5 = 0 OR (i = $1 AND $2) THEN NULL " +
+            "WHEN i = 1 THEN '-2147483648'::int WHEN i = 2 THEN 2147483647 ELSE -i END AS amount " +
+            "FROM generate_series(1,$1) i ORDER BY i");
+        command.Parameters.AddWithValue(NpgsqlDbType.Integer, n);
+        command.Parameters.AddWithValue(NpgsqlDbType.Boolean, nullTail);
+        using var reader = Spi.ExecuteReader(command);
+        if (reader.FieldCount != 1 || reader.GetName(0) != "amount" || reader.GetOrdinal("AMOUNT") != 0
+            || reader.GetFieldType(0) != typeof(int) || reader.HasRows != (n != 0))
+            throw new Exception("small INT4 reader metadata: " + n);
+
+        var copy = new object[2];
+        int i = 0;
+        while (reader.Read())
+        {
+            ++i;
+            int? expected = i % 5 == 0 || (nullTail && i == n) ? null
+                : i == 1 ? int.MinValue : i == 2 ? int.MaxValue : -i;
+            object value = (object?)expected ?? DBNull.Value;
+            copy[1] = "untouched";
+            if (reader.IsDBNull(0) != !expected.HasValue || reader.GetFieldValue<int?>(0) != expected
+                || !Equals(reader.GetValue(0), value) || reader.GetValues(copy) != 1
+                || !Equals(copy[0], value) || !Equals(copy[1], "untouched"))
+                throw new Exception("small INT4 reader value: " + i + " of " + n);
+            if (expected.HasValue)
+            {
+                if (reader.GetInt32(0) != expected.Value)
+                    throw new Exception("small INT4 typed reader value");
+            }
+            else
+            {
+                try { reader.GetInt32(0); throw new Exception("small INT4 accepted NULL as int"); }
+                catch (InvalidCastException) { }
+            }
+            if (i == 1)
+            {
+                try { reader.GetInt32(1); throw new Exception("small INT4 read past field"); }
+                catch (IndexOutOfRangeException) { }
+                if (!Equals(Spi.ExecuteScalar("SELECT 42"), 42))
+                    throw new Exception("nested scalar with small INT4 reader open");
+            }
+        }
+        if (i != n || reader.NextResult()) throw new Exception("small INT4 reader result shape: " + n);
+    }
+    Elog.Notice("PASS small INT4 reader: 16 row-count/NULL cases, nested SPI, signed bounds and typed values");
+$$ LANGUAGE plcsharp;
+
 CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$
     return s;
 $$;
