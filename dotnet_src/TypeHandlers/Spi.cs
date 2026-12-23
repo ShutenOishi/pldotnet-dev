@@ -322,8 +322,28 @@ public static partial class Spi
         Span<nint> pointers = slots <= batchSlots ? stackalloc nint[slots] : new nint[slots];
         Span<byte> nulls = slots <= batchSlots ? stackalloc byte[slots] : new byte[slots];
         Span<OID> types = columns <= batchSlots ? stackalloc OID[columns] : new OID[columns];
-        var metadata = new Column[columns];
         pldotnet_GetColProps(table, types, pointers);
+
+        // Keep the small one-column INT4 reader compact. All other shapes,
+        // including zero/one row and wider projections, keep their old path.
+        if (columns == 1 && count is > 1 and <= batchSlots && types[0] == OID.INT4OID)
+        {
+            var column = new Column(Marshal.PtrToStringUTF8(pointers[0])!, types[0]);
+            var packedValues = new int[count];
+            ulong missing = 0;
+            ThrowIfCancellationRequested();
+            pldotnet_GetRows(table, 0, count, pointers, nulls);
+            for (int i = 0; i < count; ++i)
+            {
+                if (nulls[i] != 0)
+                    missing |= 1UL << i;
+                else
+                    packedValues[i] = unchecked((int)pointers[i]);
+            }
+            return new SmallIntegerTable(column, packedValues, missing);
+        }
+
+        var metadata = new Column[columns];
         for (int col = 0; col < columns; col++)
             metadata[col] = new Column(Marshal.PtrToStringUTF8(pointers[col])!, types[col]);
 
@@ -512,6 +532,29 @@ public static partial class Spi
             if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
             cells.AsSpan(row * FieldCount, values.Length).CopyTo(values);
         }
+    }
+
+    private sealed class SmallIntegerTable(Column column, int[] cells, ulong missing)
+        : Result(cells.Length, 0)
+    {
+        public override int FieldCount => 1;
+        public override Column ColumnAt(int ordinal) => ordinal == 0
+            ? column : throw new IndexOutOfRangeException();
+
+        private bool IsMissing(int row, int ordinal)
+        {
+            if ((uint)row >= (uint)RowCount || ordinal != 0)
+                throw new IndexOutOfRangeException();
+            return (missing & (1UL << row)) != 0;
+        }
+
+        public override object GetValue(int row, int ordinal) =>
+            IsMissing(row, ordinal) ? DBNull.Value : cells[row];
+
+        public override bool IsDBNull(int row, int ordinal) => IsMissing(row, ordinal);
+
+        public override int GetInt32(int row, int ordinal) =>
+            IsMissing(row, ordinal) ? throw new InvalidCastException("Cannot read SQL NULL as Int32.") : cells[row];
     }
 
     private sealed class IntegerTable(Column[] columns, int?[] cells, int rowCount)

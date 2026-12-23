@@ -52,14 +52,14 @@ jobs:
           sudo apt-get install -y bison flex libxml2-dev libicu-dev zlib1g-dev
           ./scripts/linux-ci.sh
       - name: Check out the pre-optimization benchmark
-        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
+        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]') || contains(github.event.head_commit.message, '[bench-reader-pair]')
         uses: actions/checkout@v7
         with:
-          ref: 54d713a6d2686b322911c474afd79f36fd31320f
+          ref: ${{ (inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')) && '54d713a6d2686b322911c474afd79f36fd31320f' || '9f42b54c4596b2f275964c8fbdb9a4ac06a01060' }}
           path: reference
           persist-credentials: false
       - name: Measure the reference on this runner
-        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
+        if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]') || contains(github.event.head_commit.message, '[bench-reader-pair]')
         shell: pwsh
         run: |
           # Keep the reference outside the candidate's MSBuild and NuGet settings.
