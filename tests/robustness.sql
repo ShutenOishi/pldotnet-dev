@@ -238,7 +238,7 @@ DO $$
             "FROM generate_series(1,$1) i ORDER BY i");
         command.Parameters.AddWithValue(NpgsqlDbType.Integer, n);
         command.Parameters.AddWithValue(NpgsqlDbType.Boolean, nullTail);
-        using var reader = Spi.ExecuteReader(command);
+        using var reader = command.ExecuteReader();
         if (reader.FieldCount != 1 || reader.GetName(0) != "amount" || reader.GetOrdinal("AMOUNT") != 0
             || reader.GetFieldType(0) != typeof(int) || reader.HasRows != (n != 0))
             throw new Exception("small INT4 reader metadata: " + n);
