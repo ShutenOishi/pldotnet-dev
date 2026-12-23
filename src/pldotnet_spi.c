@@ -141,6 +141,7 @@ static void init_settings(void) {
     CacheRegisterSyscacheCallback(PROCOID, catalog_changed, (Datum)0);
     CacheRegisterSyscacheCallback(TYPEOID, catalog_changed, (Datum)0);
     CacheRegisterSyscacheCallback(COLLOID, catalog_changed, (Datum)0);
+    CacheRegisterSyscacheCallback(CASTSOURCETARGET, catalog_changed, (Datum)0);
 }
 
 static void check_plan_context(void) {

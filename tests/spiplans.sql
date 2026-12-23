@@ -412,3 +412,46 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+-- Replacing a cast can leave both types and both implementation
+-- functions untouched. A generic plan must redo cast selection.
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+CREATE TYPE plan_color AS ENUM ('red', 'blue');
+CREATE FUNCTION red_42(plan_color) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 42';
+CREATE FUNCTION red_99(plan_color) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 99';
+CREATE CAST (plan_color AS int) WITH FUNCTION red_42(plan_color);
+CREATE FUNCTION plan_cast() RETURNS int LANGUAGE plcsharp AS $$
+    return (int)Spi.ExecuteScalar("SELECT enum_first(NULL::plan_color)::int")!;
+$$;
+DO $test$
+BEGIN
+    IF plan_cast() IS DISTINCT FROM 42 OR plan_cast() IS DISTINCT FROM 42 THEN
+        RAISE EXCEPTION 'initial cast';
+    END IF;
+END
+$test$;
+SAVEPOINT first_cast;
+DROP CAST (plan_color AS int);
+DO $test$
+BEGIN
+    PERFORM plan_cast();
+    RAISE EXCEPTION 'kept plan reused a dropped cast';
+EXCEPTION WHEN cannot_coerce THEN NULL;
+END
+$test$;
+CREATE CAST (plan_color AS int) WITH FUNCTION red_99(plan_color);
+DO $test$
+BEGIN
+    IF plan_cast() IS DISTINCT FROM 99 OR plan_cast() IS DISTINCT FROM 99 THEN
+        RAISE EXCEPTION 'kept plan ignored a replacement cast';
+    END IF;
+END
+$test$;
+ROLLBACK TO SAVEPOINT first_cast;
+DO $test$
+BEGIN
+    IF plan_cast() IS DISTINCT FROM 42 THEN RAISE EXCEPTION 'kept plan retained rolled-back cast'; END IF;
+END
+$test$;
+ROLLBACK;
