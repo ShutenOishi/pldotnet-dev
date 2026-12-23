@@ -345,17 +345,22 @@ static void warm_function(Oid oid) {
     Form_pg_proc form = (Form_pg_proc)GETSTRUCT(proc);
     pldotnet_UserFunctionDeclaration decl = {0};
 
-    if (form->prolang != get_language_oid("plcsharp", false) ||
-        !superuser_arg(form->proowner) ||
 #if PG_VERSION_NUM >= 160000
-        object_aclcheck(ProcedureRelationId, oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
+    if (object_aclcheck(ProcedureRelationId, oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
         object_aclcheck(NamespaceRelationId, form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
 #else
-        pg_proc_aclcheck(oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
+    if (pg_proc_aclcheck(oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
         pg_namespace_aclcheck(form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
 #endif
         ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-            errmsg("warmup requires an executable, superuser-owned PL/C# routine")));
+                        errmsg("warmup requires USAGE on the schema and EXECUTE on the routine")));
+    if (form->prolang != get_language_oid("plcsharp", false))
+        ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+                        errmsg("warmup target is not a PL/C# routine"),
+                        errhint("Check the schema and input argument types of the requested overload.")));
+    if (!superuser_arg(form->proowner))
+        ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+                        errmsg("warmup requires a superuser-owned PL/C# routine")));
     pldotnet_GetFunctionDecl(oid, NULL, proc, false, false, &decl);
     pldotnet_CheckManagedResult(prepare_handler(oid, form->prorettype == TRIGGEROID));
     ReleaseSysCache(proc);
@@ -419,7 +424,7 @@ void pldotnet_SessionWarmup(const char *targets) {
     list = pstrdup(targets);
     item = list;
     while (item) {
-        char *end;
+        char *end, *trim;
 
         item += strspn(item, "; \t\r\n\f\v");
         if (!*item) break;
@@ -436,8 +441,11 @@ void pldotnet_SessionWarmup(const char *targets) {
                 if (close) end = close;
             }
         }
+        trim = end;
+        while (trim > item && strchr(" \t\r\n\f\v", trim[-1])) --trim;
         if (*end) *end++ = '\0';
         else end = NULL;
+        *trim = '\0';
         try_warmup(InvalidOid, item, false);
         item = end;
     }
@@ -455,7 +463,8 @@ Datum plcsharp_warmup(PG_FUNCTION_ARGS) {
     targets = PG_GETARG_ARRAYTYPE_P(0);
     if (ArrayGetNItems(ARR_NDIM(targets), ARR_DIMS(targets)) > MAX_WARMUP_TARGETS)
         ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-                        errmsg("PL/C# warmup accepts at most %d entries", MAX_WARMUP_TARGETS)));
+                        errmsg("PL/C# warmup accepts at most %d entries", MAX_WARMUP_TARGETS),
+                        errhint("Split the array into smaller groups. NULL elements count toward the limit.")));
     deconstruct_array(targets, REGPROCEDUREOID, sizeof(Oid), true, TYPALIGN_INT,
                       &entries, &nulls, &n);
     for (int i = 0; i < n; ++i) {

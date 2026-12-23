@@ -11,9 +11,11 @@ BEGIN
     EXCEPTION WHEN program_limit_exceeded THEN NULL;
     END;
     IF smoke_add(12,30) IS DISTINCT FROM 42 OR
-       pldotnet.plcsharp_warmup() <> 0 OR
+       pldotnet.plcsharp_warmup() <> 0 OR pldotnet.plcsharp_warmup(NULL) <> 0 OR
+       pldotnet.plcsharp_warmup(ARRAY[to_regprocedure('public.optional_missing()')]) <> 0 OR
        pldotnet.plcsharp_warmup(ARRAY['smoke_add(int,int)'::regprocedure,
-                                   NULL, 0::regprocedure, 'pg_catalog.now()', '"warm;up".warm_throw()']) <> 2 THEN
+                                   NULL, 0::regprocedure, 'pg_catalog.now()', 'smoke_versions()',
+                                   '"warm;up".warm_throw()']) <> 2 THEN
         RAISE EXCEPTION 'SQL warmup or cache hit failed';
     END IF;
     BEGIN

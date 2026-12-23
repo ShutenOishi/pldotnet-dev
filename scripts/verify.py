@@ -48,11 +48,17 @@ psql("-c", """SET check_function_bodies = off;
     CREATE SCHEMA "warm;up";
     CREATE FUNCTION warm_invalid() RETURNS integer LANGUAGE plcsharp AS 'invalid C#';
     CREATE FUNCTION "warm;up".warm_throw() RETURNS integer LANGUAGE plcsharp AS 'throw new Exception("never warm by invoking");'""")
-targets = ('public.smoke_add(int,int);public.missing();public.warm_invalid()'
-           + ';' * 65 + '"warm;up".warm_throw()')
-subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-f", "tests/warmup.sql"], check=True,
-               env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
-                    f"-c pldotnet.max_cached_functions=2 -c pldotnet.warmup={targets}"})
+targets = (r'public.smoke_add(int,int)\ ;public.missing();public.warm_invalid()'
+           + ';' * 65 + r'\ "warm;up".warm_throw()\ ')
+warm = subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
+                       "-f", "tests/warmup.sql"], stderr=subprocess.PIPE, encoding="utf-8",
+                      env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
+                           f"-c pldotnet.max_cached_functions=2 -c pldotnet.warmup={targets}"})
+print(warm.stderr, end="")
+warm.check_returncode()
+for state in ("42883", "42809", "54000"):
+    if f"{state}: PL/C# warmup skipped function OID " not in warm.stderr:
+        raise RuntimeError(f"Missing SQL warmup warning with SQLSTATE {state}")
 psql("-f", "tests/warmup-all.sql")
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")

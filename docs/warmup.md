@@ -15,8 +15,27 @@ SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure])
 The result is the number of successfully prepared entries, including cache hits. No arguments, NULL or an empty array starts the runtime only and returns zero. The call prepares the managed handler for JIT and compiles the SQL body or loads the approved DLL and compiles its wrapper. It never calls the target function. First-use work can remain in the method, framework or iterator.
 
 * The SQL function is security invoker with public execution revoked. Grant schema usage and execution explicitly to a pool role if needed. Each target must be a superuser-owned PL/C# routine that the current user may execute in a schema they can use.
-* Pass up to 64 entries. NULL elements are skipped. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Warnings identify the supplied OID and keep the underlying SQLSTATE, detail and hint when available. Use `SELECT 12345::regprocedure;` with the reported OID to identify a routine that still exists. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
+* Pass up to 64 array elements. NULL elements count toward the limit and are skipped during preparation. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Warnings identify the supplied OID and keep the underlying SQLSTATE, detail and hint when available. Use `SELECT 12345::regprocedure;` with the reported OID to identify a routine that still exists. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
 * Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. For a pool role, grant `USAGE` on schema `pldotnet` and `EXECUTE` on `pldotnet.plcsharp_warmup(regprocedure[])`.
+
+### Diagnose a partial warmup
+
+To get a result per signature when some routines are optional, run this once in the pool connection. Substitute the schema, names and input types. `to_regprocedure` returns NULL for a missing routine. A malformed signature or nonexistent argument type can still fail during lookup.
+
+```sql
+WITH wanted(signature) AS (
+    VALUES ('public.plus_one(integer)'), ('app.total(integer,text)')
+), targets AS (
+    SELECT signature, to_regprocedure(signature) AS target FROM wanted
+)
+SELECT signature,
+       CASE WHEN target IS NULL THEN 'missing'
+            WHEN pldotnet.plcsharp_warmup(ARRAY[target]) = 1 THEN 'ready'
+            ELSE 'skipped' END AS status
+FROM targets;
+```
+
+Use `\set VERBOSITY verbose` in psql to include SQLSTATEs in warnings. A missing OID emits `42883`, a routine in another language emits `42809`, and missing privileges or a non-superuser owner emit `42501`. Check the schema and overload first. A bad definition emits `42P13` with compiler details when available. A full cache emits `54000`. Reconnect to clear the per-backend cache or reduce the warmup list on new connections. An oversized array raises `54000` before preparing any entries.
 
 ## Warm a schema or database
 
