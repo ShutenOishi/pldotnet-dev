@@ -224,3 +224,91 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+-- A timeout in the second modification batch must roll back the first,
+-- even if C# catches the wrapped error and returns normally.
+BEGIN;
+CREATE TEMP TABLE cancel_items ("Id" integer PRIMARY KEY);
+CREATE FUNCTION delay_last() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW."Id" = 18 THEN PERFORM pg_sleep(5); END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER cancel_insert BEFORE INSERT ON cancel_items
+    FOR EACH ROW EXECUTE FUNCTION delay_last();
+
+CREATE FUNCTION cancel_save(start_id int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    using var db = SpiDb.Rent<Store>();
+    if (db.ChangeTracker.Entries().Any()) throw new Exception("failed save retained entries");
+    db.AddRange(Enumerable.Range(start_id, 18).Select(i => new Item { Id = i }));
+    if (start_id == 0)
+    {
+        try { db.SaveChangesAsync(new CancellationToken(true)).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { return 0; }
+        throw new Exception("ignored managed cancellation");
+    }
+    try { return db.SaveChanges(); }
+    catch (DbUpdateException e) when (e.GetBaseException() is PostgresException { SqlState: "57014" })
+    {
+        return -1;
+    }
+
+// plcsharp-members
+    public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder model) =>
+            model.Entity<Item>().ToTable("cancel_items", "pg_temp").Property(i => i.Id).ValueGeneratedNever();
+    }
+    public sealed class Item { public int Id { get; set; } }
+$$;
+DO $test$
+BEGIN
+    IF cancel_save(0) IS DISTINCT FROM 0 OR EXISTS (SELECT FROM cancel_items) THEN
+        RAISE EXCEPTION 'cancelled async save wrote data';
+    END IF;
+    IF cancel_save(101) IS DISTINCT FROM 18 THEN RAISE EXCEPTION 'warm save'; END IF;
+END
+$test$;
+SET LOCAL statement_timeout = '500ms';
+DO $test$
+BEGIN
+    PERFORM cancel_save(1);
+    RAISE EXCEPTION 'EF swallowed statement timeout';
+EXCEPTION WHEN query_canceled THEN NULL;
+END
+$test$;
+RESET statement_timeout;
+DO $test$
+BEGIN
+    IF (SELECT count(*) FROM cancel_items) <> 18 OR EXISTS (SELECT FROM cancel_items WHERE "Id" < 101) THEN
+        RAISE EXCEPTION 'partial EF batch or earlier save rolled back';
+    END IF;
+    IF cancel_save(201) IS DISTINCT FROM 18 THEN RAISE EXCEPTION 'post-timeout save failed'; END IF;
+    RAISE NOTICE 'PASS EF cancellation, second-batch timeout 57014 and pooled recovery';
+END
+$test$;
+DO $test$
+DECLARE
+    before_count int;
+    after_count int;
+BEGIN
+    SELECT count(*) INTO before_count FROM pg_backend_memory_contexts
+        WHERE name IN ('SPI TupTable', 'SPI Proc', 'SPI Exec');
+    FOR i IN 1..32 LOOP
+        BEGIN
+            PERFORM cancel_save(101);
+            RAISE EXCEPTION 'missing repeated duplicate';
+        EXCEPTION WHEN unique_violation THEN NULL;
+        END;
+        IF cancel_save(1000 + 20 * i) IS DISTINCT FROM 18 THEN RAISE EXCEPTION 'save failed at %', i; END IF;
+    END LOOP;
+    SELECT count(*) INTO after_count FROM pg_backend_memory_contexts
+        WHERE name IN ('SPI TupTable', 'SPI Proc', 'SPI Exec');
+    IF after_count > before_count OR (SELECT count(*) FROM cancel_items) <> 36 + 32 * 18 THEN
+        RAISE EXCEPTION 'unexpected rows or SPI context growth (% to %)', before_count, after_count;
+    END IF;
+    RAISE NOTICE 'PASS repeated failed and successful pooled saves in one backend';
+END
+$test$;
+ROLLBACK;
