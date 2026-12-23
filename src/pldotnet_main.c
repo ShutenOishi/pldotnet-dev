@@ -936,6 +936,9 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
     // Not a `retset`, so do a normal call/return
     retval = invoke_with_arguments(fcinfo, &decl, 0, CALL_NORMAL, output);
 
+    if (retval == RETURN_QUERY)
+        return pldotnet_QueryScalar(fcinfo, TextDatumGetCString(output->values[0]), resultTypeId);
+
     if (retval != RETURN_NORMAL) {
         ERETURN("Unknown error(return=%d): PL.NET function \"%s\".", retval,
                 NameStr(decl.func_name));

@@ -368,6 +368,15 @@ namespace PlDotNET.Handler
     /// </summary>
     public class OutputResult
     {
+        /// <summary>Pass one positional statement back to the native scalar handler.</summary>
+        public static void SetQuery(IntPtr output, string sql)
+        {
+            Spi.ThrowIfCancellationRequested();
+            if (!SpiSql.CanExecuteDirectly(sql))
+                throw new ArgumentException("Return one SQL statement with positional parameters ($1, $2, ...).");
+            SetDatumResult(StringHandler.WriteUtf8(sql), false, output, 0, (uint)OID.TEXTOID);
+        }
+
         /// <summary>
         /// C function declared in pldotnet_conversions.h.
         /// See ::pldotnet_SetResult().

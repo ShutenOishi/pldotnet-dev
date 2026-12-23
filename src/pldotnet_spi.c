@@ -26,7 +26,9 @@
 #include <access/htup_details.h>
 #include <ctype.h>
 #include <access/xact.h>
+#include <catalog/pg_proc.h>
 #include <executor/tuptable.h>
+#include <utils/builtins.h>
 #include <miscadmin.h>
 #include <mb/pg_wchar.h>
 #include <utils/guc_tables.h>
@@ -298,6 +300,9 @@ static void scalar_start(DestReceiver *dest, int operation, TupleDesc desc) {
     if (desc->natts != 1 || !TupleDescAttr(desc, 0)->attbyval) {
         receiver->fallback = CreateDestReceiver(DestSPI);
         receiver->fallback->rStartup(receiver->fallback, operation, desc);
+    } else {
+        receiver->scalar->type = TupleDescAttr(desc, 0)->atttypid;
+        receiver->scalar->isnull = true; /* also covers zero rows */
     }
 }
 
@@ -310,7 +315,6 @@ static bool scalar_receive(TupleTableSlot *slot, DestReceiver *dest) {
         SpiScalar *scalar = receiver->scalar;
 
         scalar->value = slot_getattr(slot, 1, &scalar->isnull);
-        scalar->type = TupleDescAttr(slot->tts_tupleDescriptor, 0)->atttypid;
     }
     /* Keep executing through later errors, RETURNING and the row cap. */
     return true;
@@ -329,7 +333,7 @@ static void scalar_destroy(DestReceiver *dest) {
 
 static int execute_scalar_plan(SPIPlanPtr plan, int count, Oid *types,
                                Datum *values, const char *nulls, long limit,
-                               SpiScalar *scalar, uint64 *rows) {
+                               SpiScalar *scalar, uint64 *rows, bool read_only) {
     ScalarReceiver receiver = {
         {scalar_receive, scalar_start, scalar_shutdown, scalar_destroy, DestSQLFunction},
         NULL, scalar, 0
@@ -357,11 +361,94 @@ static int execute_scalar_plan(SPIPlanPtr plan, int count, Oid *types,
             arg->isnull = nulls[i] == 'n';
         }
     }
+    options.read_only = read_only;
     options.dest = &receiver.dest;
     options.tcount = limit + 1;
     rc = SPI_execute_plan_extended(plan, &options);
     *rows = receiver.rows;
     return rc;
+}
+
+/* Both callers restore plan_busy on success and PostgreSQL ERROR. */
+static void run_statement(const char *sql, int count, Oid *types, Datum *values,
+                          const char *nulls, long limit, SpiScalar *scalar,
+                          uint64 *processed, bool nested, bool read_only) {
+    SPIPlanPtr plan = NULL;
+    int rc;
+
+    /* Re-entrant callers must not free or replace an outer active plan.
+     * Guard preparation too, since parse analysis can run user code. */
+    plan_busy = true;
+    if (!nested && (pldotnet_max_spi_plans || plan_capacity))
+        check_plan_context();
+    if (!nested && plan_capacity && count <= MAX_PLAN_ARGS)
+        plan = cached_plan(sql, count, types);
+    if (plan && scalar)
+        rc = execute_scalar_plan(plan, count, types, values, nulls, limit, scalar, processed, read_only);
+    else if (plan)
+        rc = SPI_execute_plan(plan, values, nulls, read_only, limit + 1);
+    else
+        rc = SPI_execute_with_args(sql, count, types, values, nulls, read_only, limit + 1);
+
+    if (rc < 0)
+        elog(ERROR, "SPI execution failed: %s", SPI_result_code_string(rc));
+    if (*processed > (uint64)limit || (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit))
+        ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                        errmsg("SPI result exceeds pldotnet.max_spi_rows (%ld)", limit)));
+}
+
+/* A query returned by a scalar handler runs with no intervening managed
+ * frames. Errors propagate to the SQL caller, so no recovery subtransaction
+ * is needed here. Never use this path for a call made from inside C#. */
+Datum pldotnet_QueryScalar(FunctionCallInfo fcinfo, const char *sql, Oid expected) {
+    HeapTuple tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(fcinfo->flinfo->fn_oid));
+    Form_pg_proc proc;
+    bool nested = plan_busy;
+    SpiScalar scalar = {0};
+    uint64 rows = 0;
+    Datum values[FUNC_MAX_ARGS];
+    char nulls[FUNC_MAX_ARGS];
+
+    if (!HeapTupleIsValid(tuple))
+        elog(ERROR, "PL/C# query function no longer exists");
+    proc = (Form_pg_proc)GETSTRUCT(tuple);
+    if (proc->pronargs != PG_NARGS() || PG_NARGS() > FUNC_MAX_ARGS)
+        elog(ERROR, "PL/C# query argument count mismatch");
+    for (int i = 0; i < PG_NARGS(); ++i) {
+        values[i] = PG_GETARG_DATUM(i);
+        nulls[i] = PG_ARGISNULL(i) ? 'n' : ' ';
+    }
+    PG_TRY();
+    {
+        run_statement(sql, PG_NARGS(), proc->proargtypes.values, values, nulls,
+                      pldotnet_max_spi_rows, &scalar, &rows, nested,
+                      proc->provolatile != PROVOLATILE_VOLATILE);
+    }
+    PG_FINALLY();
+    {
+        plan_busy = nested;
+    }
+    PG_END_TRY();
+    ReleaseSysCache(tuple);
+
+    if (SPI_tuptable && SPI_tuptable->tupdesc->natts == 1) {
+        Form_pg_attribute attr = TupleDescAttr(SPI_tuptable->tupdesc, 0);
+
+        scalar.type = attr->atttypid;
+        scalar.isnull = true;
+        if (SPI_tuptable->numvals) {
+            Datum value = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &scalar.isnull);
+            /* The returned Datum must outlive both the table and SPI_finish. */
+            if (!scalar.isnull) scalar.value = SPI_datumTransfer(value, attr->attbyval, attr->attlen);
+        }
+    }
+    if (SPI_tuptable) SPI_freetuptable(SPI_tuptable);
+    if (scalar.type != expected)
+        ereport(ERROR, (errcode(ERRCODE_DATATYPE_MISMATCH),
+                        errmsg("PL/C# query must return one column of type %s", format_type_be(expected)),
+                        errhint("Cast the result to the function's declared SQL return type.")));
+    if (scalar.isnull) PG_RETURN_NULL();
+    return scalar.value;
 }
 
 /* A PostgreSQL ERROR must not longjmp over a managed stack frame. Roll
@@ -380,29 +467,8 @@ static SPITupleTable *execute_statement(const char *sql, int count, Oid *types,
     *processed = 0;
     PG_TRY();
     {
-        SPIPlanPtr plan = NULL;
-        int rc;
-
         BeginInternalSubTransaction(NULL);
-        /* Re-entrant callers must not free or replace an outer active plan.
-         * Guard preparation too, since parse analysis can run user code. */
-        plan_busy = true;
-        if (!nested && (pldotnet_max_spi_plans || plan_capacity))
-            check_plan_context();
-        if (!nested && plan_capacity && count <= MAX_PLAN_ARGS)
-            plan = cached_plan(sql, count, types);
-        if (plan && scalar)
-            rc = execute_scalar_plan(plan, count, types, values, nulls, limit, scalar, processed);
-        else if (plan)
-            rc = SPI_execute_plan(plan, values, nulls, false, limit + 1);
-        else
-            rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
-
-        if (rc < 0)
-            elog(ERROR, "SPI execution failed: %s", SPI_result_code_string(rc));
-        if (*processed > (uint64)limit || (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit))
-            ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-                            errmsg("SPI result exceeds pldotnet.max_spi_rows (%ld)", limit)));
+        run_statement(sql, count, types, values, nulls, limit, scalar, processed, nested, false);
         table = SPI_tuptable;
         if (!*processed) *processed = table ? table->numvals : SPI_processed;
         ReleaseCurrentSubTransaction();

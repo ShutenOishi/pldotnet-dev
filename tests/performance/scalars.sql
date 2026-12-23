@@ -22,3 +22,7 @@ CREATE OR REPLACE FUNCTION bench_positional_reader(m int) RETURNS int STRICT LAN
     while (reader.Read()) total += reader.GetInt32(0);
     return total;
 $$;
+CREATE OR REPLACE FUNCTION bench_query_count(m int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    // plcsharp-query
+    return "SELECT count(*)::int FROM pg_temp.items WHERE \"Amount\" >= $1";
+$$;

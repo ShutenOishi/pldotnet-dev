@@ -79,6 +79,7 @@ typedef enum {
     RETURN_SRF_DONE = 3,        // We have no more values
     RETURN_TRIGGER_SKIP = 4,    // Abort the trigger event
     RETURN_TRIGGER_MODIFY = 5,  // The row has been modified
+    RETURN_QUERY = 6,           // Execute SQL after managed return
 } ReturnMode;
 
 /* No pointers to catalog tuples or call-local storage in the cache. */

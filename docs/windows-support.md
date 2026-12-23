@@ -118,6 +118,23 @@ SELECT plus_one(41);
 
 `Spi.ExecuteReader(cmd)` also accepts a disconnected command. Generated C# aliases `NpgsqlMultiHostDataSource`, `NpgsqlConnection`, `NpgsqlCommand` and `NpgsqlDataReader` to the synchronous adapters. Use explicit parameter types for nulls and ambiguous values. A failed statement rolls back an internal subtransaction and exposes a `PostgresException`. Fully qualified client Npgsql calls retain normal network behavior. Use single statements and positional parameters where possible to benefit from [bounded SPI plan reuse](deployment.md#spi-plan-reuse). Compatibility handling for named parameters and multi-statement strings implements a subset of PostgreSQL syntax. See [EF Core over SPI](efcore-spi.md) for LINQ, saves and limits.
 
+## Returning a scalar query
+
+If the last step is a scalar SQL query, put `// plcsharp-query` on the first nonblank line. C# chooses a single positional SQL statement. PostgreSQL binds the **original SQL arguments** as `$1`, `$2`, etc., including their types and NULL flags. Assigning to a C# parameter does not change the bound value. Choose from trusted SQL strings. Never return SQL from a caller or concatenate input into the statement.
+
+```sql
+CREATE FUNCTION count_at_least(minimum integer) RETURNS integer STRICT
+LANGUAGE plcsharp AS $$
+    // plcsharp-query
+    return "SELECT count(*)::int FROM pg_catalog.pg_class WHERE relpages >= $1";
+$$;
+SELECT count_at_least(1);
+```
+
+Return exactly one column matching the SQL result type. For example, cast `count(*)` to `int` or declare `RETURNS bigint`. A mismatch raises `42804`. No rows or a NULL first value returns SQL NULL. Later rows still execute, including errors, `RETURNING` writes and the [row limit](deployment.md#resource-limits-and-errors). The same syntax restrictions as positional `Spi.ExecuteScalar` apply. This marker is for inline scalar functions without OUT arguments.
+
+The query runs **after C# returns**. Errors propagate directly to the SQL caller. Use `Spi.ExecuteScalar` instead when C# must catch the error, bind computed values or process the result. The returned query uses ordinary SPI execution for a default VOLATILE function. STABLE and IMMUTABLE functions use SPI read-only mode and the caller's snapshot. Choose volatility according to the function's actual behavior. See [query tests](../tests/queries.sql) and [timings](measurements.md#returning-a-scalar-query).
+
 ## Returning rows
 
 For a one-column table, yield the scalar itself. For multiple columns, yield a tuple in declaration order. Nullable elements represent SQL NULLs.

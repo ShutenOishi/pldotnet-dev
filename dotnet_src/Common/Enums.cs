@@ -94,5 +94,9 @@ namespace PlDotNET.Common
         /// </summary>
         [System.ComponentModel.Description("RETURN_TRIGGER_MODIFY")]
         TriggerModify = 5,
+
+        /// <summary>Run the returned SQL after leaving managed code.</summary>
+        [System.ComponentModel.Description("RETURN_QUERY")]
+        Query = 6,
     }
 }

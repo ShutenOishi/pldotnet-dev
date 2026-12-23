@@ -160,7 +160,7 @@ public static partial class Spi
             out ulong processed, out nint error, &scalar);
         ThrowIfError(error);
         if (scalar.Type != 0)
-            return scalar.IsNull != 0 ? DBNull.Value : DatumConversion.InputValue(scalar.Value, scalar.Type);
+            return processed == 0 ? null : scalar.IsNull != 0 ? DBNull.Value : DatumConversion.InputValue(scalar.Value, scalar.Type);
         if (table == 0) return null;
         try
         {

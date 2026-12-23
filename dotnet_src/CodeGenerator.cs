@@ -41,6 +41,7 @@ namespace PlDotNET
         public string[] DotnetTypes;
         public int BcsrOutputValues;
         private readonly bool utf8;
+        private readonly bool query;
 
         public string UserFunctionPrefix = "PlDotNET.UserSpace.UserFunction";
 
@@ -103,6 +104,15 @@ namespace PlDotNET
             var body = funcBody.AsSpan().TrimStart();
             int end = body.IndexOfAny('\r', '\n');
             this.utf8 = end >= 0 && body[..end].TrimEnd().SequenceEqual("// plcsharp-utf8");
+            this.query = end >= 0 && body[..end].TrimEnd().SequenceEqual("// plcsharp-query");
+            if (this.query)
+            {
+                if (retset || is_trigger || paramModes.Any(IsResultColumn)
+                    || (OID)returnTypeId is OID.VOIDOID or OID.RECORDOID)
+                    throw new NotSupportedException("// plcsharp-query requires a scalar function without OUT arguments.");
+                this.SimpleReturnType = "string";
+            }
+
             if (this.utf8)
             {
                 if (supportNullInput || retset || is_trigger || paramModes.Any(IsResultColumn)
@@ -449,7 +459,7 @@ namespace PlDotNET
         {
             if (!this.Retset)
             {
-                return "return (int)ReturnMode.Normal;";
+                return this.query ? "return (int)ReturnMode.Query;" : "return (int)ReturnMode.Normal;";
             }
 
             return @"
@@ -630,6 +640,7 @@ namespace PlDotNET
 
         private string BuildCallSetResult()
         {
+            if (this.query) return "OutputResult.SetQuery(output, result);";
             var sb = new System.Text.StringBuilder();
             bool is_out = this.ParamModes.Any(mode => (mode == (byte)ProArgMode.Out)
                     || (mode == (byte)ProArgMode.InOut)

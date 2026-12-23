@@ -40,6 +40,7 @@ typedef struct SpiScalar {
 extern PGDLLEXPORT SPITupleTable *pldotnet_SPIExecuteScalar(
     const char *sql, int count, Oid *types, Datum *values, const char *nulls,
     uint64 *processed, ErrorData **error, SpiScalar *scalar);
+extern Datum pldotnet_QueryScalar(FunctionCallInfo fcinfo, const char *sql, Oid expected);
 extern PGDLLEXPORT void pldotnet_SPIEndTransaction(bool commit, ErrorData **error);
 extern PGDLLEXPORT const char *pldotnet_SPIError(ErrorData *error, const char **fields, int *position, int *internal_position, int *line);
 extern PGDLLEXPORT void pldotnet_FreeErrorData(ErrorData *error);

@@ -106,6 +106,11 @@ SELECT workload || '_positional', operations, expected, query,
 FROM cases WHERE workload IN ('spi_scalar','spi_reader')
     AND to_regprocedure('bench_positional_count(integer)') IS NOT NULL;
 
+INSERT INTO cases
+SELECT 'spi_scalar_query', operations, expected, query,
+       ARRAY['bench_query_count(i % 10 + 1)', variants[2], variants[3]]
+FROM cases WHERE workload = 'spi_scalar' AND to_regprocedure('bench_query_count(integer)') IS NOT NULL;
+
 CREATE TEMP TABLE samples (workload text, implementation text, round int, operations int,
                            elapsed_ms numeric, bytes bigint, checksum bigint);
 DO $$
