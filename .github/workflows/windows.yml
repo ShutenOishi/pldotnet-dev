@@ -93,26 +93,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  verify-pg18-linux:
-    name: ubuntu-24.04 / PG18 / .NET 11
+  verify-older-linux:
+    name: ubuntu-24.04 / PG${{ matrix.pg }} / .NET ${{ matrix.runtime }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pg: 18
+            runtime: '11'
+          - pg: 18
+            runtime: '10'
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
-      PLDOTNET_RUNTIME: '11'
+      PLDOTNET_RUNTIME: ${{ matrix.runtime }}
+      PLDOTNET_TEST_PG: ${{ matrix.pg }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '11.0.101'
-      - name: Build, package and verify PostgreSQL 18.7
+          dotnet-version: |
+            10.0.x
+            11.0.101
+      - name: Build, package and verify PostgreSQL
         run: |
           sudo apt-get update
           sudo apt-get install -y bison flex libxml2-dev libicu-dev zlib1g-dev
-          ./scripts/linux-ci.sh --postgres-major 18
+          ./scripts/linux-ci.sh --postgres-major "$PLDOTNET_TEST_PG"
       - name: Print bounded build and server diagnostics
         if: failure()
         run: |
@@ -123,14 +134,23 @@ jobs:
             fi
           done
 
-  verify-pg18-windows:
-    name: windows-latest / PG18 / .NET 11
+  verify-older-windows:
+    name: windows-latest / PG${{ matrix.pg }} / .NET ${{ matrix.runtime }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pg: 18
+            runtime: '11'
+          - pg: 18
+            runtime: '10'
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
-      PLDOTNET_RUNTIME: '11'
+      PLDOTNET_RUNTIME: ${{ matrix.runtime }}
+      PLDOTNET_TEST_PG: ${{ matrix.pg }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -140,10 +160,10 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.101
-      - name: Download EDB 18.7, build and install
+      - name: Download EDB, build and install
         shell: pwsh
         timeout-minutes: 12
-        run: ./scripts/windows-ci.ps1 -Phase Build -PostgresMajor 18 -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet-pg18"
-      - name: Verify Windows PostgreSQL 18.7
+        run: ./scripts/windows-ci.ps1 -Phase Build -PostgresMajor $env:PLDOTNET_TEST_PG -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet-pg"
+      - name: Verify Windows PostgreSQL
         shell: pwsh
-        run: ./scripts/windows-ci.ps1 -Phase Test -PostgresMajor 18 -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet-pg18"
+        run: ./scripts/windows-ci.ps1 -Phase Test -PostgresMajor $env:PLDOTNET_TEST_PG -Runtime $env:PLDOTNET_RUNTIME -WorkDir "$env:RUNNER_TEMP\pldotnet-pg"
