@@ -44,12 +44,14 @@ psql("-c", """BEGIN;
     ROLLBACK""")
 psql("-f", "tests/smoke.sql")
 psql("-c", """SET check_function_bodies = off;
+    CREATE SCHEMA "warm;up";
     CREATE FUNCTION warm_invalid() RETURNS integer LANGUAGE plcsharp AS 'invalid C#';
-    CREATE FUNCTION warm_throw() RETURNS integer LANGUAGE plcsharp AS 'throw new Exception("never warm by invoking");'""")
+    CREATE FUNCTION "warm;up".warm_throw() RETURNS integer LANGUAGE plcsharp AS 'throw new Exception("never warm by invoking");'""")
+targets = ('public.smoke_add(int,int);public.missing();public.warm_invalid()'
+           + ';' * 65 + '"warm;up".warm_throw()')
 subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-f", "tests/warmup.sql"], check=True,
                env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
-                    "-c pldotnet.max_cached_functions=2 -c pldotnet.warmup=public.smoke_add(int,int);"
-                    "public.missing();public.warm_invalid();public.warm_throw()"})
+                    f"-c pldotnet.max_cached_functions=2 -c pldotnet.warmup={targets}"})
 psql("-f", "tests/warmup-all.sql")
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")

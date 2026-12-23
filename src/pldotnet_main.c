@@ -374,18 +374,18 @@ static bool try_warmup(Oid oid, const char *signature, bool runtime) {
         BeginInternalSubTransaction(NULL);
         if (runtime)
             pldotnet_InitBackend();
-        else {
-            if (signature)
-                oid = DatumGetObjectId(DirectFunctionCall1(regprocedurein,
-                                                           CStringGetDatum(signature)));
+        else if (signature)
+            warm_function(DatumGetObjectId(DirectFunctionCall1(regprocedurein,
+                                                              CStringGetDatum(signature))));
+        else
             warm_function(oid);
-        }
         ReleaseCurrentSubTransaction();
         ok = true;
     }
     PG_CATCH();
     {
         ErrorData *err;
+        const char *target;
 
         MemoryContextSwitchTo(caller);
         err = CopyErrorData();
@@ -397,9 +397,11 @@ static bool try_warmup(Oid oid, const char *signature, bool runtime) {
         if (err->sqlerrcode == ERRCODE_QUERY_CANCELED ||
             err->sqlerrcode == ERRCODE_ADMIN_SHUTDOWN)
             ReThrowError(err);
-        ereport(WARNING, (errmsg("PL/C# warmup skipped %s: %s",
-                                 runtime ? "runtime" : "function", err->message),
-                          err->detail ? errdetail_internal("%s", err->detail) : 0));
+        target = runtime ? "runtime" : signature ? signature : psprintf("function OID %u", oid);
+        ereport(WARNING, (errcode(err->sqlerrcode),
+                          errmsg("PL/C# warmup skipped %s: %s", target, err->message),
+                          err->detail ? errdetail_internal("%s", err->detail) : 0,
+                          err->hint ? errhint("%s", err->hint) : 0));
         FreeErrorData(err);
     }
     PG_END_TRY();
@@ -416,14 +418,26 @@ void pldotnet_SessionWarmup(const char *targets) {
         return;
     list = pstrdup(targets);
     item = list;
-    while (item && *item) {
-        char *end = strchr(item, ';');
+    while (item) {
+        char *end;
 
+        item += strspn(item, "; \t\r\n\f\v");
+        if (!*item) break;
         if (++count > MAX_WARMUP_TARGETS) {
-            elog(WARNING, "PL/C# session warmup limited to %d entries", MAX_WARMUP_TARGETS);
+            ereport(WARNING, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                              errmsg("PL/C# session warmup limited to %d entries", MAX_WARMUP_TARGETS)));
             break;
         }
-        if (end) *end++ = '\0';
+        /* Skip pairs of quotes, including adjacent pairs around an escaped
+         * quote. Let regprocedurein diagnose invalid identifiers. */
+        for (end = item; *end && *end != ';'; ++end) {
+            if (*end == '"') {
+                char *close = strchr(end + 1, '"');
+                if (close) end = close;
+            }
+        }
+        if (*end) *end++ = '\0';
+        else end = NULL;
         try_warmup(InvalidOid, item, false);
         item = end;
     }
@@ -1066,6 +1080,11 @@ static bool pldotnet_GetSourceCode(
     } else {
         for (i = 0; i < args_total; i++) {
             // First, we check for illegal modes
+            if (modes[i] == PROARGMODE_VARIADIC)
+                ereport(ERROR, (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+                                errmsg("PL/C# function \"%s\" cannot use a VARIADIC parameter",
+                                       NameStr(procst->proname)),
+                                errhint("Declare an ordinary array parameter and pass an array.")));
             if ((modes[i] != PROARGMODE_IN) && (modes[i] != PROARGMODE_INOUT) &&
                 (modes[i] != PROARGMODE_OUT) &&
                 (modes[i] != PROARGMODE_TABLE)) {
@@ -1105,7 +1124,8 @@ static bool pldotnet_GetSourceCode(
 static HeapTuple pldotnet_GetPostgresHeapTuple(Oid oid) {
     HeapTuple proc = SearchSysCache1(PROCOID, ObjectIdGetDatum(oid));
     if (!HeapTupleIsValid(proc))
-        elog(ERROR, "[pldotnet]: Cache lookup failed for function %u", oid);
+        ereport(ERROR, (errcode(ERRCODE_UNDEFINED_FUNCTION),
+                        errmsg("function with OID %u does not exist", oid)));
     return proc;
 }
 
@@ -1146,11 +1166,11 @@ static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
     for (int i = 0; i < input_names; i++) {
         if (i) appendStringInfoChar(&params, ' ');
         if (names && names[i] && names[i][0]) {
-            if (strchr(names[i], ' '))
+            if (strpbrk(names[i], " \t\r\n\f\v"))
                 ereport(ERROR,
                         (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
                          errmsg("invalid PL/C# argument name \"%s\"", names[i]),
-                         errhint("Use a C# identifier without spaces or omit the argument name.")));
+                         errhint("Use a C# identifier without whitespace or omit the argument name.")));
             appendStringInfoString(&params, names[i]);
         } else {
             appendStringInfo(&params, "arg%d", i + 1);

@@ -13,7 +13,7 @@ BEGIN
     IF smoke_add(12,30) IS DISTINCT FROM 42 OR
        pldotnet.plcsharp_warmup() <> 0 OR
        pldotnet.plcsharp_warmup(ARRAY['smoke_add(int,int)'::regprocedure,
-                                   NULL, 'pg_catalog.now()', 'warm_throw()']) <> 2 THEN
+                                   NULL, 0::regprocedure, 'pg_catalog.now()', '"warm;up".warm_throw()']) <> 2 THEN
         RAISE EXCEPTION 'SQL warmup or cache hit failed';
     END IF;
     BEGIN
@@ -24,17 +24,18 @@ BEGIN
 END
 $test$;
 BEGIN;
-CREATE OR REPLACE FUNCTION warm_throw() RETURNS integer LANGUAGE plcsharp AS 'return 23;';
-SELECT warm_throw();
+CREATE OR REPLACE FUNCTION "warm;up".warm_throw() RETURNS integer LANGUAGE plcsharp AS 'return 23;';
+SELECT "warm;up".warm_throw();
 ROLLBACK;
 DO $test$
 BEGIN
     BEGIN
-        PERFORM warm_throw();
+        PERFORM "warm;up".warm_throw();
         RAISE EXCEPTION 'warmup reused a rolled-back definition';
     EXCEPTION WHEN external_routine_exception THEN NULL;
     END;
     RAISE NOTICE 'PASS session and SQL warmup, isolation and rollback';
 END
 $test$;
-DROP FUNCTION warm_throw(), warm_invalid();
+DROP FUNCTION "warm;up".warm_throw(), warm_invalid();
+DROP SCHEMA "warm;up";

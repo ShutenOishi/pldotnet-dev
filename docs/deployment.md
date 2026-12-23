@@ -33,6 +33,8 @@ Use the [package layout and upgrade checklist](windows-support.md#files-and-upgr
 4. Pin the service's `DOTNET_ROOT` and architecture-specific overrides when required. Remove unintended hosting, profiling and startup hook overrides. `PLDOTNET_RUNTIME` can select `10` or `11`. The backend selects once and retains the runtime for its lifetime. Recycle backends after changing assemblies, templates, runtime policy or settings.
 5. Prebuilt entry points use `Name.dll:Namespace.Class!Method`. Only simple ASCII DLL filenames in `pldotnet-managed/net<major>.0/assemblies/` are accepted. The administrator controls the allowlist by installing individual reviewed DLLs. Absolute paths, directory components, alternate streams and file links are rejected. Do not allow links or writable directories in the approved path. Deploy matching binaries per framework. The engine shares its own framework and package dependencies. Arbitrary private dependency probing is unsupported. This check applies to the declarative DLL entry point only. Full-privilege inline C# can still load other code.
 
+If startup fails, test `LOAD 'pldotnet';` from an administrative connection without session preload. In psql, use `\errverbose` after an error. For `22023` on `PLDOTNET_RUNTIME`, select an installed major or remove the override. For `55000` while locating .NET, verify the architecture and `DOTNET_ROOT` seen by the service, then check for both `PlDotNET.dll` and `PlDotNET.runtimeconfig.json` under the selected managed runtime directory. Restart the service after changing its environment.
+
 ## Resource limits and errors
 
 | Control | Default | Scope |

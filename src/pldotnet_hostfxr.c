@@ -68,9 +68,15 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
     void *lib;
 #endif
 
+    if (requested && strcmp(requested, "10") && strcmp(requested, "11"))
+        ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                        errmsg("pldotnet: PLDOTNET_RUNTIME must be 10 or 11"),
+                        errhint("Set it to an installed major or unset it in the PostgreSQL service environment, then restart the service.")));
     rc = get_hostfxr_path(path, &size, NULL);
     if (rc != 0)
-        elog(ERROR, "pldotnet: get_hostfxr_path failed (0x%x), check DOTNET_ROOT", rc);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: could not locate the .NET host (0x%x)", rc),
+                        errhint("Check DOTNET_ROOT and the runtime architecture in the PostgreSQL service environment.")));
 
 #ifdef _WIN32
     lib = LoadLibraryW(path);
@@ -90,8 +96,6 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
     if (!initialize || !get_delegate || !close_context || !resolve)
         elog(ERROR, "pldotnet: hostfxr is missing a required entry point");
 
-    if (requested && strcmp(requested, "10") && strcmp(requested, "11"))
-        elog(ERROR, "pldotnet: PLDOTNET_RUNTIME must be 10 or 11");
     for (int major = 11; major >= 10; --major) {
         char filename[MAXPGPATH];
         const char_t *candidate;
@@ -115,8 +119,10 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
         }
     }
     if (!config)
-        elog(ERROR, "pldotnet: no matching .NET %s runtime and managed installation in %s",
-             requested ? requested : "10/11", directory);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: no matching .NET %s runtime and managed installation in %s",
+                               requested ? requested : "10/11", directory),
+                        errhint("Check DOTNET_ROOT, PLDOTNET_RUNTIME and the matching net<major>.0 directory for PlDotNET.dll and PlDotNET.runtimeconfig.json.")));
     rc = initialize(config, NULL, &context);
     if (rc < 0 || !context)
         elog(ERROR, "pldotnet: cannot initialize %s (0x%x)", library, rc);

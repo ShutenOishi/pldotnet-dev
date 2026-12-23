@@ -336,6 +336,29 @@ DO $test$
 DECLARE detail text;
 BEGIN
     BEGIN
+        CREATE FUNCTION bad_variadic(VARIADIC vals int[]) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'unsupported VARIADIC accepted';
+    EXCEPTION WHEN invalid_function_definition THEN
+        GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_HINT;
+        IF SQLERRM NOT LIKE '%bad_variadic%VARIADIC%' OR detail NOT LIKE '%array%' THEN RAISE; END IF;
+    END;
+    BEGIN
+        CREATE FUNCTION duplicate_cs(x int, "@x" int) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'accepted duplicate C# argument names';
+    EXCEPTION WHEN invalid_function_definition THEN NULL;
+    END;
+    BEGIN
+        CREATE FUNCTION duplicate_default(int, arg1 int) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'accepted collision with an unnamed argument';
+    EXCEPTION WHEN invalid_function_definition THEN NULL;
+    END;
+    BEGIN
+        CREATE FUNCTION bad_tab(U&"two\0009words" int) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'accepted a tab in an argument name';
+    EXCEPTION WHEN invalid_function_definition THEN
+        IF SQLERRM NOT LIKE '%argument name%' THEN RAISE; END IF;
+    END;
+    BEGIN
         CREATE FUNCTION bad_cs() RETURNS int LANGUAGE plcsharp AS 'return missing_name;';
         RAISE EXCEPTION 'invalid C# accepted';
     EXCEPTION WHEN invalid_function_definition THEN

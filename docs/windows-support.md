@@ -89,7 +89,7 @@ Stage files as an administrator. Stop the server before replacing the native mod
 
 ## Naming inline functions and parameters
 
-Use C# identifiers for SQL function and argument names. PostgreSQL folds unquoted names to lowercase. Quote mixed-case names to preserve their spelling. Inside C#, prefix a keyword with `@`, as in `CREATE FUNCTION "double"("event" int) RETURNS int STRICT LANGUAGE plcsharp AS $$ return @event * 2; $$;`. This also works for `OUT` and `INOUT` parameters. Unnamed parameters use `arg1`, `arg2`, etc., by declaration position. SQL quoting alone cannot make spaces or punctuation valid in C#.
+Use C# identifiers for SQL function and argument names. PostgreSQL folds unquoted names to lowercase. Quote mixed-case names to preserve their spelling. Inside C#, prefix a keyword with `@`, as in `CREATE FUNCTION "double"("event" int) RETURNS int STRICT LANGUAGE plcsharp AS $$ return @event * 2; $$;`. This also works for `OUT` and `INOUT` parameters. Unnamed parameters use `arg1`, `arg2`, etc., by declaration position. SQL quoting alone cannot make whitespace or punctuation valid in C#. Keep names unique after C# escaping and default naming. For example, `x` and `"@x"` collide, as do an unnamed first argument and another named `arg1`. These definitions fail with `42P13`. For variable-length input, declare an ordinary array parameter and pass an array. PL/C# does not support `VARIADIC`.
 
 ## In-process SQL
 

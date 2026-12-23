@@ -15,7 +15,7 @@ SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure])
 The result is the number of successfully prepared entries, including cache hits. No arguments, NULL or an empty array starts the runtime only and returns zero. The call prepares the managed handler for JIT and compiles the SQL body or loads the approved DLL and compiles its wrapper. It never calls the target function. First-use work can remain in the method, framework or iterator.
 
 * The SQL function is security invoker with public execution revoked. Grant schema usage and execution explicitly to a pool role if needed. Each target must be a superuser-owned PL/C# routine that the current user may execute in a schema they can use.
-* Pass up to 64 entries. NULL elements are skipped. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
+* Pass up to 64 entries. NULL elements are skipped. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Warnings identify the supplied OID and keep the underlying SQLSTATE, detail and hint when available. Use `SELECT 12345::regprocedure;` with the reported OID to identify a routine that still exists. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
 * Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. For a pool role, grant `USAGE` on schema `pldotnet` and `EXECUTE` on `pldotnet.plcsharp_warmup(regprocedure[])`.
 
 ## Warm a schema or database
@@ -54,7 +54,16 @@ ALTER ROLE app_reader IN DATABASE appdb SET pldotnet.warmup =
     'public.plus_one(integer);app.total(integer,text)';
 ```
 
-Loading the library at session startup requests the CLR even if `pldotnet.warmup` is empty (the default). This superuser setting is a semicolon-separated list of routine signatures, with a limit of 64 entries. Use qualified names and omit semicolons inside identifiers. Startup processes each entry independently, skips excess entries with a warning, and warns on ordinary host or compiler errors. It moves latency to connection setup. A missing native library or dependency can still prevent login under PostgreSQL's preload rules. A fatal CLR or native crash cannot be isolated by a SQL subtransaction. Keep a separate administrative login. To undo, reset both settings for that role and database.
+Loading the library at session startup requests the CLR even if `pldotnet.warmup` is empty (the default). This superuser setting accepts up to 64 nonempty signatures separated by semicolons. Empty entries and surrounding whitespace are ignored. Use qualified names. Double quotes protect semicolons in SQL identifiers, as in `'"warm;up".total(integer);app.count_items()'`. The usual C# naming rules still apply to the routine name.
+
+Startup handles each target separately. Warnings name the failing signature or runtime and carry the original SQLSTATE. Excess entries generate a warning and are skipped. A missing native library or dependency can still prevent login under PostgreSQL's preload rules. A fatal CLR or native crash cannot be isolated by a SQL subtransaction. Keep a separate administrative login.
+
+Preloading moves latency to connection setup. To undo the example, reset the two role settings and reconnect. If the role had its own preload list before the change, restore that list in place of the second reset.
+
+```sql
+ALTER ROLE app_reader IN DATABASE appdb RESET pldotnet.warmup;
+ALTER ROLE app_reader IN DATABASE appdb RESET session_preload_libraries;
+```
 
 A plain `LOAD 'pldotnet'` starts the CLR in a normal session. Use the SQL API to prepare functions after login. Changing `pldotnet.warmup` mid-session does not rerun the hook.
 

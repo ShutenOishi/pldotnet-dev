@@ -37,7 +37,7 @@ using var db = new Store(SpiDb.Options<Store>());
 return db.Set<Item>().Where(i => i.Amount >= minimum).Sum(i => i.Amount);
 ```
 
-Start with the [complete temporary-table example](docs/efcore-spi.md#try-it-in-one-psql-session) or the [executable CRUD test](tests/efcore.sql). For direct SQL, use [positional values or a disconnected Npgsql command](docs/windows-support.md#in-process-sql). Work stays on the PostgreSQL backend thread and results are buffered.
+Start with the [complete temporary-table example](docs/efcore-spi.md#try-it-in-one-psql-session) or the [executable CRUD test](tests/efcore.sql). For direct SQL, use [positional values or a disconnected Npgsql command](docs/windows-support.md#in-process-sql). For a final scalar statement that can use the original function arguments, [return a bound query](docs/windows-support.md#returning-a-scalar-query). Its SQL errors propagate directly to the caller. All three paths run on the PostgreSQL backend thread.
 
 ## Project status
 
