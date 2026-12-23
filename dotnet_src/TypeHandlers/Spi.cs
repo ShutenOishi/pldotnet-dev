@@ -219,7 +219,8 @@ public static partial class Spi
         var token = owner?.SaveToken ?? default;
         if (owner?.LastRewrite is { } cached && cached.Matches(sql, parameters))
         {
-            foreach (string statement in cached.Statements)
+            reader.ReserveResults(cached.Statements.Length);
+            foreach (var statement in cached.Statements)
             {
                 token.ThrowIfCancellationRequested();
                 reader.Add(ExecuteStatement(statement, types, values, nulls));
@@ -232,8 +233,8 @@ public static partial class Spi
         bool remember = owner != null && sql.Length <= 8192 && count is > 0 and <= 64;
         for (int i = 0; remember && i < count; ++i)
             remember = parameters[i].ParameterName.Length <= 256;
-        List<string>? rewritten = remember ? new() : null;
-        foreach (string statement in SpiSql.Statements(sql, parameters))
+        List<SpiSql.Statement>? rewritten = remember ? new() : null;
+        foreach (var statement in SpiSql.Statements(sql, parameters, remember))
         {
             token.ThrowIfCancellationRequested();
             if (rewritten?.Count == 16) rewritten = null;
@@ -244,6 +245,11 @@ public static partial class Spi
             owner!.LastRewrite = new SpiSql.Rewrite(sql, parameters, rewritten.ToArray());
     }
 
+    private static Result ExecuteStatement(SpiSql.Statement statement, ReadOnlySpan<OID> types,
+        ReadOnlySpan<nint> values, ReadOnlySpan<byte> nulls) =>
+        ExecuteStatement(statement.Sql, types.Slice(statement.Offset, statement.Count),
+            values.Slice(statement.Offset, statement.Count), nulls.Slice(statement.Offset, statement.Count));
+
     private static Result ExecuteStatement(string sql, ReadOnlySpan<OID> types,
         ReadOnlySpan<nint> values, ReadOnlySpan<byte> nulls)
     {
@@ -251,10 +257,20 @@ public static partial class Spi
             out ulong processed, out nint error);
         ThrowIfError(error);
         if (table == 0)
-            return new Result([], [], 0, checked((long)processed));
+            return processed == 1 ? OneAffected : new Table([], [], 0, checked((long)processed));
 
         try
         {
+            if (processed == 1)
+            {
+                OID type = pldotnet_GetSingleCell(table, out nint value, out byte isNull, out nint name);
+                if (type != 0)
+                {
+                    ThrowIfCancellationRequested();
+                    return new Cell(new Column(Marshal.PtrToStringUTF8(name)!, type),
+                        isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type));
+                }
+            }
             return ReadTable(table, checked((int)processed));
         }
         finally
@@ -327,7 +343,7 @@ public static partial class Spi
             }
         }
 
-        return new Result(metadata, cells, count, 0);
+        return new Table(metadata, cells, count, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -395,6 +411,9 @@ public static partial class Spi
     private static partial OID pldotnet_GetScalar(nint table, out nint value, out byte isNull);
 
     [LibraryImport("pldotnet")]
+    private static partial OID pldotnet_GetSingleCell(nint table, out nint value, out byte isNull, out nint name);
+
+    [LibraryImport("pldotnet")]
     private static partial void pldotnet_GetRows(nint table, int first, int count, Span<nint> values, Span<byte> nulls);
 
     [DllImport("pldotnet")]
@@ -402,18 +421,36 @@ public static partial class Spi
 
     internal readonly record struct Column(string Name, OID Type);
 
-    internal sealed class Result(Column[] columns, object[] cells, int rowCount, long affected)
+    private static readonly Result OneAffected = new Table([], [], 0, 1);
+
+    internal abstract class Result(int rowCount, long affected)
     {
-        public Column[] Columns { get; } = columns;
-
         public int RowCount { get; } = rowCount;
+        public long Affected { get; } = affected;
+        public abstract int FieldCount { get; }
+        public abstract Column ColumnAt(int ordinal);
+        public abstract ReadOnlySpan<object> Row(int row);
+    }
 
-        public ReadOnlySpan<object> Row(int row)
+    // A single cell still obeys the full reader contract, including metadata,
+    // DBNull and bounds checks. Keep it inline instead of allocating two arrays.
+    private sealed class Cell(Column column, object cell) : Result(1, 0)
+    {
+        private readonly object value = cell;
+        public override int FieldCount => 1;
+        public override Column ColumnAt(int ordinal) => ordinal == 0 ? column : throw new IndexOutOfRangeException();
+        public override ReadOnlySpan<object> Row(int row) =>
+            row == 0 ? new ReadOnlySpan<object>(in value) : throw new IndexOutOfRangeException();
+    }
+
+    private sealed class Table(Column[] columns, object[] cells, int rowCount, long affected) : Result(rowCount, affected)
+    {
+        public override int FieldCount => columns.Length;
+        public override Column ColumnAt(int ordinal) => columns[ordinal];
+        public override ReadOnlySpan<object> Row(int row)
         {
             if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
-            return cells.AsSpan(row * Columns.Length, Columns.Length);
+            return cells.AsSpan(row * columns.Length, columns.Length);
         }
-
-        public long Affected { get; } = affected;
     }
 }

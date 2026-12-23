@@ -193,6 +193,11 @@ public sealed class SpiDataReader : DbDataReader
 
     // Populate before returning the reader. Only multi-statement commands
     // need a collection. Keep the total available after the last result.
+    internal void ReserveResults(int count)
+    {
+        if (count > 1 && current == null) remaining = new(count - 1);
+    }
+
     internal void Add(Spi.Result result)
     {
         if (current == null) current = result;
@@ -200,7 +205,7 @@ public sealed class SpiDataReader : DbDataReader
         affected = checked(affected + result.Affected);
     }
 
-    public override int FieldCount => current?.Columns.Length ?? 0;
+    public override int FieldCount => current?.FieldCount ?? 0;
 
     // EF checks one count per modification. Keep the public ADO.NET
     // aggregate intact across NextResult calls.
@@ -225,17 +230,17 @@ public sealed class SpiDataReader : DbDataReader
 
     public override int GetOrdinal(string name)
     {
-        var columns = Current.Columns;
-        for (int i = 0; i < columns.Length; ++i)
-            if (name == columns[i].Name) return i;
-        for (int i = 0; i < columns.Length; ++i)
-            if (name.Equals(columns[i].Name, StringComparison.OrdinalIgnoreCase)) return i;
+        var result = Current;
+        for (int i = 0; i < result.FieldCount; ++i)
+            if (name == result.ColumnAt(i).Name) return i;
+        for (int i = 0; i < result.FieldCount; ++i)
+            if (name.Equals(result.ColumnAt(i).Name, StringComparison.OrdinalIgnoreCase)) return i;
         throw new IndexOutOfRangeException(name);
     }
 
-    public override string GetName(int ordinal) => Current.Columns[ordinal].Name;
+    public override string GetName(int ordinal) => Current.ColumnAt(ordinal).Name;
 
-    public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(Current.Columns[ordinal].Type);
+    public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(Current.ColumnAt(ordinal).Type);
 
     public override object GetValue(int ordinal) => this.Current.Row(this.row)[ordinal];
 
@@ -281,7 +286,7 @@ public sealed class SpiDataReader : DbDataReader
         return count;
     }
 
-    public override string GetDataTypeName(int ordinal) => Current.Columns[ordinal].Type.ToString();
+    public override string GetDataTypeName(int ordinal) => Current.ColumnAt(ordinal).Type.ToString();
     public override IEnumerator GetEnumerator() => new DbEnumerator(this, false);
     public override Guid GetGuid(int ordinal) => GetFieldValue<Guid>(ordinal);
     public override DateTime GetDateTime(int ordinal) => GetFieldValue<DateTime>(ordinal);

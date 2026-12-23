@@ -1,5 +1,21 @@
 # PL/C# measurements and engineering decisions
 
+## EF reader and statement binding after `9c2f5c9`
+
+A local allocation probe reused one logical connection and issued 1,000 fresh commands per round for `SELECT @p::int AS value`. It set a different integer each time and checked the sum. On both runtimes the warm reader, including execution and reading the integer, fell from 232 to 168 bytes per query. The command and parameter still cost 168 and 360 bytes. One-cell results now store the column and value directly. For repeated named modifications the adapter can also [bind a smaller range per statement](efcore-spi.md#what-runs-in-the-backend).
+
+Local Ubuntu x64, PG19.0 (`-O1`), .NET 11.0.0 ReadyToRun. The same cluster ran A B B A B A A B with A at `9c2f5c9` (the following documentation commit has identical binaries). Each pass used a fresh backend per [count variant](../tests/efbench/Bench.cs), reversing variant order each pass, and a third backend for [nine insert rounds](../tests/performance/ef-save.sql). Values are medians across four sessions per build, 36 rounds for inserts. Times include host contention.
+
+| Workload | Median ms before → after | Managed bytes per query or row |
+| --- | ---: | ---: |
+| First LINQ | 438.49 → 551.98 | — |
+| First compiled | 454.06 → 413.80 | — |
+| 500 warm LINQ | 40.773 → 76.707 | 6,538 → 6,474 |
+| 500 warm compiled | 9.781 → 10.627 | 2,272 → 2,208 |
+| 256 inserts | 14.176 → 13.358 | 5,971 → 5,899 |
+
+Both warm count medians rose in this local pair. The LINQ ranges were 35.533–93.384 → 39.785–107.914 ms and compiled ranges were 8.898–12.638 → 9.777–11.717 ms. Insert ranges were 11.809–114.721 → 11.359–108.389 ms. The reproducible saving here is allocation. The timings alone do not establish a query speedup.
+
 ## Paired PG19 results through `35e3bee`
 
 [Run 51215020812](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51215020812) measured the candidate first, then `63044cc` on the same runner with a fresh cluster. Each job used PostgreSQL 19.0, .NET 11.0.1 or 10.0.16, the same driver and EF fixture, and the same controls. [The measurements](phase6-ci.csv) include job IDs, operation counts, medians, ranges, managed allocations and ratios. All four jobs passed the 569 SQL assertions, 436 xUnit tests and separate EF checks. Times below are report-only. Compare within each row. Arrows go from reference to candidate.
@@ -392,7 +408,7 @@ Run the [Windows or Linux CI script](windows-support.md) from a clean checkout w
 
 Each `pg19-<runner>-net<major>` artifact contains `benchmarks.json` with the environment, round samples, checksums, medians, operations per second and elapsed-time ratios, plus `benchmarks.md` and logs. The job summary repeats the table. Archive the results before the 14-day artifact expiry.
 
-The current workflow pins the reference to `63044cc` and copies the same warm SQL workloads to both builds. To run both revisions, select `compare` on manual dispatch or include `[bench-compare]` in the tip commit message on this branch. This also saves `reference.json` and `comparison.md`. Recreate the comparison from the extracted files with `python scripts/compare-benchmarks.py reference.json benchmarks.json`. Incorrect answers, failed builds and missing dependencies fail verification. There is no speed or allocation threshold.
+The current workflow pins the reference to `9c2f5c9` and copies the same warm SQL workloads to both builds. To run both revisions, select `compare` on manual dispatch or include `[bench-compare]` in the tip commit message on this branch. This also saves `reference.json` and `comparison.md`. Recreate the comparison from the extracted files with `python scripts/compare-benchmarks.py reference.json benchmarks.json`. Incorrect answers, failed builds and missing dependencies fail verification. There is no speed or allocation threshold.
 
 - **Warm calls.** [warm.sql](../tests/performance/warm.sql) runs all three variants on the same data in one transaction and backend per build. PostgreSQL JIT and parallel query are off. Each variant runs a full untimed batch. After a 500 ms pause, nine rounds rotate which variant runs first. Server-side `clock_timestamp()` brackets one aggregate per batch, including planning, scanning and aggregation. There is no client round trip per call. Every batch, including warmup, must return its expected checksum. All functions use the default volatility.
 - **Scalars.** The dispatch control returns 1 with no input. The strict integer adds 1. Text echoes 256 ASCII characters per row and SQL sums the byte lengths. The non-strict integer adds 1 with alternating NULL inputs and SQL maps NULL results to −1. The SQL expressions read the same 100,000-row temporary table. They avoid the language call and can exploit PostgreSQL's own representation of text.

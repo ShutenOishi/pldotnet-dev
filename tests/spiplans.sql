@@ -351,3 +351,64 @@ DO $$
             throw new Exception("lost statement boundary");
     }
 $$ LANGUAGE plcsharp;
+
+-- Named-only batches can bind a different contiguous parameter range
+-- per statement. A pre-existing positional placeholder keeps its ordinal.
+DO $$
+    using var conn = new SpiConnection();
+    conn.Open();
+    using var cmd = conn.CreateCommand();
+    cmd.Parameters.AddWithValue("a", NpgsqlDbType.Integer, 1);
+    cmd.Parameters.AddWithValue("b", NpgsqlDbType.Text, "héllo");
+    cmd.Parameters.AddWithValue("c", NpgsqlDbType.Integer, DBNull.Value);
+    cmd.Parameters.AddWithValue("d", NpgsqlDbType.Integer, 41);
+    cmd.CommandText = "SELECT @d + @a AS \"結果\"; SELECT @d + @c; " +
+                      "SELECT @b || '@d;' || @b /* @a */; SELECT @d; SELECT 1 WHERE false";
+    for (int i = 0; i < 3; ++i)
+    {
+        cmd.Parameters[3].Value = 41 + i;
+        using var r = cmd.ExecuteReader();
+        var copy = new object[2];
+        try { r.GetValue(0); throw new Exception("value before first row"); }
+        catch (IndexOutOfRangeException) { }
+        if (!r.HasRows || r.FieldCount != 1 || r.GetName(0) != "結果" || r.GetFieldType(0) != typeof(int) ||
+            !r.Read() || (int)r["結果"] != 42 + i || r.GetValues(copy) != 1 || !Equals(copy[0], 42 + i) ||
+            r.GetValues(Array.Empty<object>()) != 0)
+            throw new Exception("single-cell metadata or copy");
+        try { r.GetName(1); throw new Exception("column beyond field count"); }
+        catch (IndexOutOfRangeException) { }
+        if (r.Read() || !r.NextResult() || !r.Read() || !r.IsDBNull(0) || r.GetValue(0) != DBNull.Value ||
+            !r.NextResult() || !r.Read() || r.GetString(0) != "héllo@d;héllo" ||
+            !r.NextResult() || !r.Read() || r.GetInt32(0) != 41 + i ||
+            !r.NextResult() || r.HasRows || r.FieldCount != 1 || r.Read() || r.NextResult())
+            throw new Exception("statement-local binding or NULL/empty result");
+    }
+    cmd.CommandText = "SELECT @d - $1; SELECT $2, @a";
+    using var mixed = cmd.ExecuteReader();
+    if (!mixed.Read() || mixed.GetInt32(0) != 42 || !mixed.NextResult() ||
+        !mixed.Read() || mixed.GetString(0) != "héllo" || mixed.GetInt32(1) != 1)
+        throw new Exception("mixed positional and named bindings");
+$$ LANGUAGE plcsharp;
+
+BEGIN;
+SET LOCAL pldotnet.max_spi_plans = 4;
+DO $$
+    using var conn = new SpiConnection();
+    conn.Open();
+    using var cmd = conn.CreateCommand();
+    cmd.Parameters.AddWithValue("x", NpgsqlDbType.Integer, 1);
+    cmd.Parameters.AddWithValue("y", NpgsqlDbType.Integer, 42);
+    cmd.CommandText = "SELECT @x /*batch_range*/;SELECT @y /*batch_range*/";
+    using var r = cmd.ExecuteReader();
+    if (!r.Read() || r.GetInt32(0) != 1 || !r.NextResult() || !r.Read() || r.GetInt32(0) != 42)
+        throw new Exception("shared plan reused a parameter value");
+$$ LANGUAGE plcsharp;
+DO $test$
+BEGIN
+    IF (SELECT count(*) FROM pg_backend_memory_contexts
+        WHERE name = 'CachedPlanSource' AND ident LIKE 'SELECT $% /*batch_range*/') <> 1 THEN
+        RAISE EXCEPTION 'equivalent statements did not share a plan';
+    END IF;
+END
+$test$;
+ROLLBACK;

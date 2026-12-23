@@ -48,6 +48,7 @@ extern PGDLLEXPORT int pldotnet_GetTableColumnNumber(SPITupleTable *table);
 extern PGDLLEXPORT void pldotnet_GetColProps(SPITupleTable *table, Oid *types, char **names);
 extern PGDLLEXPORT void pldotnet_GetRow(SPITupleTable *table, int row, Datum *values, bool *nulls);
 extern PGDLLEXPORT Oid pldotnet_GetScalar(SPITupleTable *table, Datum *value, bool *isnull);
+extern PGDLLEXPORT Oid pldotnet_GetSingleCell(SPITupleTable *table, Datum *value, bool *isnull, char **name);
 extern PGDLLEXPORT void pldotnet_GetRows(SPITupleTable *table, int first, int count, Datum *values, bool *nulls);
 extern PGDLLEXPORT void pldotnet_FreeTable(SPITupleTable *table);
 

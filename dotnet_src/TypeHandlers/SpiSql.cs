@@ -12,15 +12,17 @@ namespace PlDotNET.Handler;
 /// </summary>
 internal static class SpiSql
 {
+    internal readonly record struct Statement(string Sql, int Offset, int Count);
+
     // SQL rewriting depends only on the original text and the ordered
     // parameter names. Resolve OIDs, values and null flags on every execution.
     internal sealed class Rewrite
     {
         private readonly string original;
         private readonly string[] names;
-        internal string[] Statements { get; }
+        internal Statement[] Statements { get; }
 
-        internal Rewrite(string sql, NpgsqlParameterCollection parameters, string[] statements)
+        internal Rewrite(string sql, NpgsqlParameterCollection parameters, Statement[] statements)
         {
             original = sql;
             Statements = statements;
@@ -52,25 +54,55 @@ internal static class SpiSql
             && !sql.AsSpan(0, marker).IsWhiteSpace());
     }
 
-    public static IEnumerable<string> Statements(string sql, NpgsqlParameterCollection parameters)
+    public static IEnumerable<Statement> Statements(string sql, NpgsqlParameterCollection parameters, bool bounded)
     {
         var text = new StringBuilder(sql.Length);
         int start = 0;
+        // EF numbers parameters across the whole batch. For a named-only
+        // batch, bind just the contiguous range each statement uses. Any
+        // original '$' keeps the original numbering, including mixed SQL.
+        List<(int From, int To, int Ordinal)>? markers =
+            bounded && parameters.Count > 1 && sql.Contains(';') && !sql.Contains('$') ? [] : null;
+
+        Statement Finish(int end)
+        {
+            int offset = 0, count = parameters.Count;
+            if (markers is { Count: > 0 })
+            {
+                offset = parameters.Count;
+                int last = 0;
+                foreach (var marker in markers)
+                {
+                    offset = Math.Min(offset, marker.Ordinal);
+                    last = Math.Max(last, marker.Ordinal);
+                }
+                count = last - offset + 1;
+                foreach (var marker in markers)
+                {
+                    text.Append(sql, start, marker.From - start).Append('$').Append(marker.Ordinal - offset + 1);
+                    start = marker.To;
+                }
+                markers.Clear();
+            }
+
+            text.Append(sql, start, end - start);
+            var statement = new Statement(text.ToString(), offset, count);
+            text.Clear();
+            start = end + 1;
+            return statement;
+        }
+
         for (int i = 0; i < sql.Length; i++)
         {
             char c = sql[i];
             char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
             if (c == ';')
             {
-                text.Append(sql, start, i - start);
-                string statement = text.ToString();
-                if (!string.IsNullOrWhiteSpace(statement))
+                var statement = Finish(i);
+                if (!string.IsNullOrWhiteSpace(statement.Sql))
                 {
                     yield return statement;
                 }
-
-                text.Clear();
-                start = i + 1;
             }
             else if (c == '-' && next == '-')
             {
@@ -140,7 +172,11 @@ internal static class SpiSql
 
                 string name = sql.Substring(i + 1, end - i - 1);
                 int ordinal = parameters.IndexOf(name);
-                if (ordinal >= 0)
+                if (ordinal >= 0 && markers != null)
+                {
+                    markers.Add((i, end, ordinal));
+                }
+                else if (ordinal >= 0)
                 {
                     text.Append(sql, start, i - start).Append('$').Append(ordinal + 1);
                     start = end;
@@ -150,9 +186,8 @@ internal static class SpiSql
             }
         }
 
-        text.Append(sql, start, sql.Length - start);
-        string tail = text.ToString();
-        if (!string.IsNullOrWhiteSpace(tail))
+        var tail = Finish(sql.Length);
+        if (!string.IsNullOrWhiteSpace(tail.Sql))
         {
             yield return tail;
         }

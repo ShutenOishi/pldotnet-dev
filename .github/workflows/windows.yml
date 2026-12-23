@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Also build and measure the 63044cc benchmark revision on the same runner
+        description: Also build and measure the 9c2f5c9 benchmark revision on the same runner
         type: boolean
         default: false
 
@@ -55,7 +55,7 @@ jobs:
         if: inputs.compare || contains(github.event.head_commit.message, '[bench-compare]')
         uses: actions/checkout@v7
         with:
-          ref: 63044cca6d28fa28dc5715633aa0db06625ccf52
+          ref: 9c2f5c966e18e6a80872fb7ab61f063e989895b3
           path: reference
           persist-credentials: false
       - name: Measure the reference on this runner

@@ -573,6 +573,14 @@ Oid pldotnet_GetScalar(SPITupleTable *table, Datum *value, bool *isnull) {
     return TupleDescAttr(table->tupdesc, 0)->atttypid;
 }
 
+/* Counts and single-key RETURNING need the name as well as the value.
+ * Both are borrowed only until the reader frees the tuple table. */
+Oid pldotnet_GetSingleCell(SPITupleTable *table, Datum *value, bool *isnull, char **name) {
+    if (table->numvals != 1 || table->tupdesc->natts != 1) return InvalidOid;
+    *name = NameStr(TupleDescAttr(table->tupdesc, 0)->attname);
+    return pldotnet_GetScalar(table, value, isnull);
+}
+
 void pldotnet_GetRows(SPITupleTable *table, int first, int count, Datum *values, bool *nulls) {
     TupleDesc desc = table->tupdesc;
 
