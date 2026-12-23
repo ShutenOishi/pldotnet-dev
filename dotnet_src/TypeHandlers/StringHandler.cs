@@ -93,18 +93,6 @@ namespace PlDotNET.Handler
         {
             if (value.Contains('\0'))
                 throw new ArgumentException("PostgreSQL text cannot contain NUL.");
-            // Small strings can be encoded once into bounded scratch storage.
-            // A UTF-16 code unit needs at most three bytes under the same UTF-8
-            // replacement fallback; a surrogate pair needs four bytes total.
-            if (value.Length <= 256)
-            {
-                Span<byte> scratch = stackalloc byte[value.Length * 3];
-                int written = Encoding.UTF8.GetBytes(value, scratch);
-                IntPtr shortDatum = AllocateText(written, out byte* shortBytes);
-                scratch[..written].CopyTo(new Span<byte>(shortBytes, written));
-                return shortDatum;
-            }
-
             int length = Encoding.UTF8.GetByteCount(value);
             IntPtr datum = AllocateText(length, out byte* bytes);
             if (Encoding.UTF8.GetBytes(value, new Span<byte>(bytes, length)) != length)
