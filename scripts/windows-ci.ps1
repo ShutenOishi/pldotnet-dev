@@ -5,6 +5,8 @@ param(
     [int] $Port = 55432,
     [ValidateSet('10', '11')]
     [string] $Runtime = '11',
+    [ValidateSet('18', '19')]
+    [string] $PostgresMajor = '19',
     [ValidateSet('All', 'Build', 'Test')]
     [string] $Phase = 'All'
 )
@@ -42,18 +44,32 @@ function Invoke-Logged([string] $Log, [string] $Program, [string[]] $ArgumentLis
     }
 }
 
+# Fixed EDB archives, with SHA-256 published next to each archive.
+$pgPin = switch ($PostgresMajor) {
+    '18' { @{ Version = '18.7'; Archive = 'postgresql-18.7-4-windows-x64-binaries.zip'; Sha256 = 'c9bf7cec5fc3943bd89a3212db22d23394b1b14fa021432395bd1cbd05e77347' } }
+    '19' { @{ Version = '19.0'; Archive = 'postgresql-19.0-1-windows-x64-binaries.zip'; Sha256 = 'bc397f1e58f018e364262074c2e9d960f6169e7436892dbe6e73313d1bb201ff' } }
+}
+
+function Assert-PostgresTarget {
+    $program = Join-Path $bin 'pg_config.exe'
+    $actual = & $program --version
+    if ($LASTEXITCODE -ne 0 -or $actual -cne "PostgreSQL $($pgPin.Version)") {
+        throw "PGROOT does not contain the pinned PostgreSQL $($pgPin.Version)"
+    }
+}
+
 function Build-Extension {
-    $archive = 'postgresql-19.0-1-windows-x64-binaries.zip'
+    $archive = $pgPin.Archive
     $zip = Join-Path $WorkDir $archive
     $url = "https://get.enterprisedb.com/postgresql/$archive"
-    # Published by EDB at the same URL with .sha256 appended.
-    $digest = 'bc397f1e58f018e364262074c2e9d960f6169e7436892dbe6e73313d1bb201ff'
+    $digest = $pgPin.Sha256
     Invoke-Logged 'download' 'curl.exe' @('-fsSL', '--retry', '2', '--connect-timeout', '15',
         '--max-time', '120', '-o', $zip, $url)
     if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $digest) {
         throw 'PostgreSQL archive checksum mismatch'
     }
     Invoke-Logged 'download' 'tar.exe' @('-xf', $zip, '-C', $WorkDir)
+    if ($PostgresMajor -ne '19') { Assert-PostgresTarget }
     Invoke-Logged 'versions' "$bin\pg_config.exe" @('--version')
     Invoke-Logged 'versions' 'dotnet.exe' @('--info')
     Invoke-Logged 'build' 'cmake.exe' @('-S', $repo, '-B', $build, '-A', 'x64',
@@ -69,6 +85,7 @@ function Build-Extension {
 }
 
 function Test-Extension {
+    if ($PostgresMajor -ne '19') { Assert-PostgresTarget }
     if (Test-Path $data) { throw "Refusing to use an existing data directory $data" }
     Invoke-Logged 'initdb' "$bin\initdb.exe" @('-D', $data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-locale')
     try {
@@ -93,9 +110,11 @@ function Test-Extension {
         $env:PGPORT = "$Port"
         $env:PGUSER = 'postgres'
         $env:PGDATABASE = 'postgres'
-        Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime, '--xunit')
+        Invoke-Logged 'tests' 'python.exe' @('scripts/verify.py', "$pg\lib\pldotnet-managed", $Runtime, '--postgres-major', $PostgresMajor, '--xunit')
         Invoke-Logged 'cache' 'python.exe' @('scripts/test-cache.py', $data)
-        Invoke-Logged 'benchmarks' 'python.exe' @('scripts/benchmark.py', "$pg\lib\pldotnet-managed", $Runtime)
+        if ($PostgresMajor -eq '19') {
+            Invoke-Logged 'benchmarks' 'python.exe' @('scripts/benchmark.py', "$pg\lib\pldotnet-managed", $Runtime)
+        }
     }
     finally {
         if (Test-Path "$data\postmaster.pid") {
