@@ -197,6 +197,36 @@ DO $$
     if (reader.Read() || !Equals(command.ExecuteScalar(), 1)) throw new Exception("scalar fallback");
 $$ LANGUAGE plcsharp;
 
+-- All-integer results use typed storage. Cover batches, nullable cells,
+-- partial copies, extreme signed values and reads after another command.
+DO $$
+    using var reader = Spi.ExecuteReader(
+        "SELECT i AS id, CASE WHEN i % 2 = 1 THEN -i END, '-2147483648'::int, 2147483647 " +
+        "FROM generate_series(1,513) i");
+    if (!Equals(Spi.ExecuteScalar("SELECT 42"), 42)) throw new Exception("nested scalar");
+    object[] pair = new object[2];
+    for (int i = 1; i <= 513; ++i)
+    {
+        int? expected = i % 2 == 1 ? -i : null;
+        if (!reader.Read() || reader.GetInt32(0) != i || reader.GetFieldValue<int>(0) != i ||
+            !Equals(reader["id"], i) || reader.GetValues(pair) != 2 || !Equals(pair[0], i) ||
+            !Equals(pair[1], (object?)expected ?? DBNull.Value) || reader.IsDBNull(1) != !expected.HasValue ||
+            reader.GetFieldValue<int?>(1) != expected || reader.GetInt32(2) != int.MinValue ||
+            reader.GetInt32(3) != int.MaxValue)
+            throw new Exception("typed integer row " + i);
+        if (i == 2)
+        {
+            try { reader.GetInt32(1); throw new Exception("NULL became an integer"); }
+            catch (InvalidCastException) { }
+            try { reader.GetInt32(4); throw new Exception("read into next row"); }
+            catch (IndexOutOfRangeException) { }
+        }
+    }
+    if (reader.Read()) throw new Exception("unexpected integer row");
+    try { reader.GetValues(pair); throw new Exception("read past last row"); }
+    catch (IndexOutOfRangeException) { }
+$$ LANGUAGE plcsharp;
+
 CREATE FUNCTION test_pooled(s text) RETURNS text LANGUAGE plcsharp STRICT AS $$
     return s;
 $$;

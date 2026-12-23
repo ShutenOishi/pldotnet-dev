@@ -242,12 +242,13 @@ public sealed class SpiDataReader : DbDataReader
 
     public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(Current.ColumnAt(ordinal).Type);
 
-    public override object GetValue(int ordinal) => this.Current.Row(this.row)[ordinal];
+    public override object GetValue(int ordinal) => Current.GetValue(row, ordinal);
 
-    public override bool IsDBNull(int ordinal) => this.GetValue(ordinal) is DBNull;
+    public override bool IsDBNull(int ordinal) => Current.IsDBNull(row, ordinal);
 
     public override T GetFieldValue<T>(int ordinal)
     {
+        if (typeof(T) == typeof(int)) return (T)(object)GetInt32(ordinal);
         object value = this.GetValue(ordinal);
         return value is DBNull && default(T) == null ? default! : (T)value;
     }
@@ -256,7 +257,7 @@ public sealed class SpiDataReader : DbDataReader
 
     public override short GetInt16(int ordinal) => this.GetFieldValue<short>(ordinal);
 
-    public override int GetInt32(int ordinal) => this.GetFieldValue<int>(ordinal);
+    public override int GetInt32(int ordinal) => Current.GetInt32(row, ordinal);
 
     public override long GetInt64(int ordinal) => this.GetFieldValue<long>(ordinal);
 
@@ -282,7 +283,7 @@ public sealed class SpiDataReader : DbDataReader
     public override int GetValues(object[] values)
     {
         int count = Math.Min(FieldCount, values.Length);
-        Current.Row(row)[..count].CopyTo(values);
+        Current.CopyValues(row, values.AsSpan(0, count));
         return count;
     }
 

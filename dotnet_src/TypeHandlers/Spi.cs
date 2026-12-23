@@ -171,8 +171,8 @@ public static partial class Spi
             if (type != 0)
                 return isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type);
 
-            var first = ReadTable(table, 1).Row(0);
-            return first.IsEmpty ? null : first[0];
+            var first = ReadTable(table, 1);
+            return first.FieldCount == 0 ? null : first.GetValue(0, 0);
         }
         finally
         {
@@ -267,8 +267,10 @@ public static partial class Spi
                 if (type != 0)
                 {
                     ThrowIfCancellationRequested();
-                    return new Cell(new Column(Marshal.PtrToStringUTF8(name)!, type),
-                        isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type));
+                    var column = new Column(Marshal.PtrToStringUTF8(name)!, type);
+                    if (type == OID.INT4OID && isNull == 0)
+                        return new IntegerCell(column, unchecked((int)value));
+                    return new Cell(column, isNull != 0 ? DBNull.Value : DatumConversion.InputValue(value, type));
                 }
             }
             return ReadTable(table, checked((int)processed));
@@ -320,10 +322,16 @@ public static partial class Spi
         Span<byte> nulls = slots <= batchSlots ? stackalloc byte[slots] : new byte[slots];
         Span<OID> types = columns <= batchSlots ? stackalloc OID[columns] : new OID[columns];
         var metadata = new Column[columns];
-        var cells = new object[checked(count * columns)];
         pldotnet_GetColProps(table, types, pointers);
         for (int col = 0; col < columns; col++)
             metadata[col] = new Column(Marshal.PtrToStringUTF8(pointers[col])!, types[col]);
+
+        // Materialize integer projections without boxing every non-NULL
+        // field. The descriptor belongs to this execution, even on a plan hit.
+        int length = checked(count * columns);
+        int?[]? integers = columns != 0 && types.IndexOfAnyExcept(OID.INT4OID) < 0
+            ? new int?[length] : null;
+        object[]? cells = integers == null ? new object[length] : null;
 
         // Reuse the name slots for borrowed Datums. Copy into a single
         // row-major buffer so a short row needs no separate object array.
@@ -333,17 +341,24 @@ public static partial class Spi
             if ((row & 255) < batchSize) ThrowIfCancellationRequested();
             int rows = Math.Min(batchSize, count - row);
             pldotnet_GetRows(table, row, rows, pointers, nulls);
+            if (integers != null)
+            {
+                for (int i = 0; i < rows * columns; ++i)
+                    integers[dest++] = nulls[i] == 0 ? unchecked((int)pointers[i]) : null;
+                continue;
+            }
             int src = 0;
             for (int i = 0; i < rows; i++)
             {
                 for (int col = 0; col < columns; col++, src++)
-                    cells[dest++] = nulls[src] != 0
+                    cells![dest++] = nulls[src] != 0
                         ? DBNull.Value
                         : DatumConversion.InputValue(pointers[src], types[col]);
             }
         }
 
-        return new Table(metadata, cells, count, 0);
+        return integers != null ? new IntegerTable(metadata, integers, count)
+                                : new Table(metadata, cells!, count, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -429,28 +444,82 @@ public static partial class Spi
         public long Affected { get; } = affected;
         public abstract int FieldCount { get; }
         public abstract Column ColumnAt(int ordinal);
-        public abstract ReadOnlySpan<object> Row(int row);
+        public abstract object GetValue(int row, int ordinal);
+        public virtual bool IsDBNull(int row, int ordinal) => GetValue(row, ordinal) is DBNull;
+        public virtual int GetInt32(int row, int ordinal) => (int)GetValue(row, ordinal);
+
+        public virtual void CopyValues(int row, Span<object> values)
+        {
+            if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
+            for (int i = 0; i < values.Length; ++i) values[i] = GetValue(row, i);
+        }
     }
 
-    // A single cell still obeys the full reader contract, including metadata,
-    // DBNull and bounds checks. Keep it inline instead of allocating two arrays.
-    private sealed class Cell(Column column, object cell) : Result(1, 0)
+    private abstract class SingleCell(Column column) : Result(1, 0)
     {
-        private readonly object value = cell;
         public override int FieldCount => 1;
         public override Column ColumnAt(int ordinal) => ordinal == 0 ? column : throw new IndexOutOfRangeException();
-        public override ReadOnlySpan<object> Row(int row) =>
-            row == 0 ? new ReadOnlySpan<object>(in value) : throw new IndexOutOfRangeException();
+        protected static void Check(int row, int ordinal)
+        {
+            if ((row | ordinal) != 0) throw new IndexOutOfRangeException();
+        }
     }
 
-    private sealed class Table(Column[] columns, object[] cells, int rowCount, long affected) : Result(rowCount, affected)
+    private sealed class Cell(Column column, object value) : SingleCell(column)
+    {
+        public override object GetValue(int row, int ordinal)
+        {
+            Check(row, ordinal);
+            return value;
+        }
+    }
+
+    // EF reads counts and generated keys through the typed reader API.
+    private sealed class IntegerCell(Column column, int value) : SingleCell(column)
+    {
+        public override object GetValue(int row, int ordinal) => GetInt32(row, ordinal);
+        public override bool IsDBNull(int row, int ordinal)
+        {
+            Check(row, ordinal);
+            return false;
+        }
+        public override int GetInt32(int row, int ordinal)
+        {
+            Check(row, ordinal);
+            return value;
+        }
+    }
+
+    private abstract class Rows(Column[] columns, int rowCount, long affected) : Result(rowCount, affected)
     {
         public override int FieldCount => columns.Length;
         public override Column ColumnAt(int ordinal) => columns[ordinal];
-        public override ReadOnlySpan<object> Row(int row)
+        protected int Index(int row, int ordinal)
+        {
+            if ((uint)row >= (uint)RowCount || (uint)ordinal >= (uint)columns.Length)
+                throw new IndexOutOfRangeException();
+            return row * columns.Length + ordinal;
+        }
+    }
+
+    private sealed class Table(Column[] columns, object[] cells, int rowCount, long affected)
+        : Rows(columns, rowCount, affected)
+    {
+        public override object GetValue(int row, int ordinal) => cells[Index(row, ordinal)];
+        public override void CopyValues(int row, Span<object> values)
         {
             if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
-            return cells.AsSpan(row * columns.Length, columns.Length);
+            cells.AsSpan(row * FieldCount, values.Length).CopyTo(values);
         }
+    }
+
+    private sealed class IntegerTable(Column[] columns, int?[] cells, int rowCount)
+        : Rows(columns, rowCount, 0)
+    {
+        public override object GetValue(int row, int ordinal) =>
+            cells[Index(row, ordinal)] is int value ? value : DBNull.Value;
+        public override bool IsDBNull(int row, int ordinal) => !cells[Index(row, ordinal)].HasValue;
+        public override int GetInt32(int row, int ordinal) =>
+            cells[Index(row, ordinal)] ?? throw new InvalidCastException("Cannot read SQL NULL as Int32.");
     }
 }

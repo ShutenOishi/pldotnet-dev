@@ -220,7 +220,7 @@ def main():
                     postgres=psql("-c", "SHOW server_version"), sha=os.getenv("GITHUB_SHA"),
                     run_id=os.getenv("GITHUB_RUN_ID"), run_attempt=os.getenv("GITHUB_RUN_ATTEMPT"))
         samples = list(cold(installed))
-        for fixture in ("warm.sql", "scalar-rows.sql", "ef-context.sql", "ef-save.sql"):
+        for fixture in ("warm.sql", "scalar-rows.sql", "ef-context.sql", "ef-save.sql", "ef-reader.sql"):
             output = psql("-f", Path("tests/performance") / fixture)
             samples.extend(sample(*line.split("|")) for line in output.splitlines())
         # Only revisions with SpiDb.Rent ship the optional context fixture.
