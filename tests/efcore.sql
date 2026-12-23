@@ -119,3 +119,53 @@ DO $$ BEGIN
     RAISE NOTICE 'PASS caller rollback removed EF writes';
 END $$;
 DROP TABLE pg_temp.ef_tags;
+
+-- Cross the modification batch boundary. Inspect identities, updates and
+-- deletes separately, including a zero-row operation after a successful one.
+BEGIN;
+CREATE TEMP TABLE batch_items ("Id" integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                              "Amount" integer NOT NULL UNIQUE);
+DO $$
+    using var db = new Store(SpiDb.Options<Store>());
+    using var query = new Store(SpiDb.NoTrackingOptions<Store>());
+    var items = Enumerable.Range(1, 35).Select(i => new Item { Amount = i }).ToArray();
+    db.AddRange(items);
+    if (db.SaveChanges() != items.Length || items.Any(i => i.Id != i.Amount))
+        throw new Exception("batched identity propagation");
+    foreach (var item in items) item.Amount += 100;
+    if (db.SaveChangesAsync().GetAwaiter().GetResult() != 35 ||
+        query.Set<Item>().ToList().Any(i => i.Amount != i.Id + 100) ||
+        query.ChangeTracker.Entries().Any() ||
+        !ReferenceEquals(SpiDb.NoTrackingOptions<Store>(), SpiDb.NoTrackingOptions<Store>()))
+        throw new Exception("batched update or no-tracking query");
+
+    db.RemoveRange(items.Take(17));
+    var missing = new Item { Id = 9000 };
+    db.Remove(missing);
+    try { db.SaveChanges(); throw new Exception("missing batched concurrency error"); }
+    catch (DbUpdateConcurrencyException e) when (e.Entries.Count == 1 && ReferenceEquals(e.Entries[0].Entity, missing)) { }
+    db.ChangeTracker.Clear();
+    if (query.Set<Item>().Count() != 35) throw new Exception("earlier batch survived failed save");
+    db.RemoveRange(items);
+    if (db.SaveChanges() != 35 || query.Set<Item>().Any()) throw new Exception("batched delete");
+
+    var duplicates = Enumerable.Range(1, 20).Select(i => new Item { Amount = i % 19 }).ToArray();
+    db.AddRange(duplicates);
+    try { db.SaveChanges(); throw new Exception("missing duplicate"); }
+    catch (DbUpdateException e) when (e.GetBaseException() is PostgresException { SqlState: "23505" }) { }
+    if (query.Set<Item>().Any()) throw new Exception("partial insert after failed second batch");
+    Elog.Notice("PASS EF multi-batch identities, concurrency, rollback and no-tracking queries");
+
+// plcsharp-members
+    public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder model) =>
+            model.Entity<Item>().ToTable("batch_items", "pg_temp");
+    }
+    public sealed class Item
+    {
+        public int Id { get; set; }
+        public int Amount { get; set; }
+    }
+$$ LANGUAGE plcsharp;
+ROLLBACK;

@@ -5,6 +5,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Data;
 using System.Linq;
+using System.Threading;
 using Npgsql;
 using PlDotNET.Common;
 
@@ -27,6 +28,11 @@ public sealed class SpiDataSource : IDisposable
 public sealed class SpiConnection : DbConnection
 {
     private ConnectionState state;
+
+    // A single named query shape per logical connection. Never cache a
+    // parameter, Datum, result or user-defined type here.
+    internal SpiSql.Rewrite? LastRewrite { get; set; }
+    internal CancellationToken SaveToken { get; set; }
 
     [AllowNull]
     public override string ConnectionString
@@ -101,7 +107,9 @@ public sealed class SpiBatch
 
 public sealed class SpiCommand(string sql, SpiConnection? connection = null) : DbCommand
 {
-    private readonly NpgsqlCommand command = new (sql);
+    // A batch command supplies the public Npgsql parameter collection
+    // without allocating a transport-capable NpgsqlCommand.
+    private readonly NpgsqlBatchCommand command = new (sql);
     private SpiConnection? owner = connection;
 
     [AllowNull]
@@ -141,7 +149,7 @@ public sealed class SpiCommand(string sql, SpiConnection? connection = null) : D
     }
 
     protected override DbParameter CreateDbParameter() => new NpgsqlParameter();
-    protected override DbParameterCollection DbParameterCollection => command.Parameters;
+    protected override DbParameterCollection DbParameterCollection => Parameters;
     public new NpgsqlParameterCollection Parameters => command.Parameters;
     public override void Prepare() => throw new NotSupportedException();
     public override void Cancel() => throw new NotSupportedException("Cancel the PostgreSQL statement.");
@@ -153,7 +161,9 @@ public sealed class SpiCommand(string sql, SpiConnection? connection = null) : D
         if (CommandType != CommandType.Text || (behavior & ~CommandBehavior.SequentialAccess) != 0)
             throw new NotSupportedException($"SPI does not implement {CommandType} / {behavior}.");
 
-        return Spi.ExecuteReader(command);
+        var reader = new SpiDataReader();
+        Spi.Execute(CommandText, Parameters, reader, owner);
+        return reader;
     }
 
     public override object? ExecuteScalar()
@@ -161,19 +171,13 @@ public sealed class SpiCommand(string sql, SpiConnection? connection = null) : D
         owner?.CheckOpen();
         if (CommandType != CommandType.Text)
             throw new NotSupportedException($"SPI does not implement {CommandType}.");
-        return Spi.ExecuteScalar(command);
+        return Spi.ExecuteScalar(CommandText, Parameters);
     }
 
     public override int ExecuteNonQuery()
     {
         using var reader = ExecuteReader();
         return reader.RecordsAffected;
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) command.Dispose();
-        base.Dispose(disposing);
     }
 }
 
@@ -196,7 +200,11 @@ public sealed class SpiDataReader : DbDataReader
         affected = checked(affected + result.Affected);
     }
 
-    public override int FieldCount => current?.Names.Length ?? 0;
+    public override int FieldCount => current?.Columns.Length ?? 0;
+
+    // EF checks one count per modification. Keep the public ADO.NET
+    // aggregate intact across NextResult calls.
+    internal long CurrentAffected => Current.Affected;
 
     public override int RecordsAffected => checked((int)affected);
 
@@ -217,18 +225,17 @@ public sealed class SpiDataReader : DbDataReader
 
     public override int GetOrdinal(string name)
     {
-        int ordinal = Array.IndexOf(this.Current.Names, name);
-        if (ordinal < 0)
-        {
-            ordinal = Array.FindIndex(this.Current.Names, n => name.Equals(n, StringComparison.OrdinalIgnoreCase));
-        }
-
-        return ordinal < 0 ? throw new IndexOutOfRangeException(name) : ordinal;
+        var columns = Current.Columns;
+        for (int i = 0; i < columns.Length; ++i)
+            if (name == columns[i].Name) return i;
+        for (int i = 0; i < columns.Length; ++i)
+            if (name.Equals(columns[i].Name, StringComparison.OrdinalIgnoreCase)) return i;
+        throw new IndexOutOfRangeException(name);
     }
 
-    public override string GetName(int ordinal) => this.Current.Names[ordinal];
+    public override string GetName(int ordinal) => Current.Columns[ordinal].Name;
 
-    public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(this.Current.Types[ordinal]);
+    public override Type GetFieldType(int ordinal) => DatumConversion.GetFieldType(Current.Columns[ordinal].Type);
 
     public override object GetValue(int ordinal) => this.Current.Row(this.row)[ordinal];
 
@@ -274,7 +281,7 @@ public sealed class SpiDataReader : DbDataReader
         return count;
     }
 
-    public override string GetDataTypeName(int ordinal) => Current.Types[ordinal].ToString();
+    public override string GetDataTypeName(int ordinal) => Current.Columns[ordinal].Type.ToString();
     public override IEnumerator GetEnumerator() => new DbEnumerator(this, false);
     public override Guid GetGuid(int ordinal) => GetFieldValue<Guid>(ordinal);
     public override DateTime GetDateTime(int ordinal) => GetFieldValue<DateTime>(ordinal);

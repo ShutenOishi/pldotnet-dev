@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Runtime.InteropServices;
 using Npgsql;
@@ -117,20 +118,26 @@ public static partial class Spi
     public static object? ExecuteScalar(NpgsqlCommand command)
     {
         Validate(command);
-        if (!SpiSql.CanExecuteDirectly(command.CommandText))
+        return ExecuteScalar(command.CommandText, command.Parameters);
+    }
+
+    internal static object? ExecuteScalar(string sql, NpgsqlParameterCollection parameters)
+    {
+        if (!SpiSql.CanExecuteDirectly(sql))
         {
-            using var reader = ExecuteReader(command);
+            using var reader = new SpiDataReader();
+            Execute(sql, parameters, reader);
             return reader.FieldCount > 0 && reader.Read() ? reader.GetValue(0) : null;
         }
 
         // A positional scalar still executes the whole statement (including
         // RETURNING and the row cap), but needs no reader or column names.
-        int count = command.Parameters.Count;
+        int count = parameters.Count;
         Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
         Span<nint> values = count <= StackSlots ? stackalloc nint[count] : new nint[count];
         Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
-        Bind(command.Parameters, types, values, nulls);
-        return ExecuteScalarCore(command.CommandText, types, values, nulls);
+        Bind(parameters, types, values, nulls);
+        return ExecuteScalarCore(sql, types, values, nulls);
     }
 
     private static unsafe object? ExecuteScalarCore(string sql, ReadOnlySpan<OID> types,
@@ -181,7 +188,8 @@ public static partial class Spi
         }
     }
 
-    internal static void Execute(string sql, NpgsqlParameterCollection parameters, SpiDataReader reader)
+    internal static void Execute(string sql, NpgsqlParameterCollection parameters, SpiDataReader reader,
+        SpiConnection? owner = null)
     {
         int count = parameters.Count;
         Span<OID> types = count <= StackSlots ? stackalloc OID[count] : new OID[count];
@@ -196,8 +204,32 @@ public static partial class Spi
             return;
         }
 
+        var token = owner?.SaveToken ?? default;
+        if (owner?.LastRewrite is { } cached && cached.Matches(sql, parameters))
+        {
+            foreach (string statement in cached.Statements)
+            {
+                token.ThrowIfCancellationRequested();
+                reader.Add(ExecuteStatement(statement, types, values, nulls));
+            }
+            return;
+        }
+
+        // Keep at most one bounded rewrite on this connection. Never
+        // materialize an arbitrary script just to look for a cache hit.
+        bool remember = owner != null && sql.Length <= 8192 && count is > 0 and <= 64;
+        for (int i = 0; remember && i < count; ++i)
+            remember = parameters[i].ParameterName.Length <= 256;
+        List<string>? rewritten = remember ? new() : null;
         foreach (string statement in SpiSql.Statements(sql, parameters))
+        {
+            token.ThrowIfCancellationRequested();
+            if (rewritten?.Count == 16) rewritten = null;
+            rewritten?.Add(statement);
             reader.Add(ExecuteStatement(statement, types, values, nulls));
+        }
+        if (rewritten is { Count: > 0 })
+            owner!.LastRewrite = new SpiSql.Rewrite(sql, parameters, rewritten.ToArray());
     }
 
     private static Result ExecuteStatement(string sql, ReadOnlySpan<OID> types,
@@ -207,7 +239,7 @@ public static partial class Spi
             out ulong processed, out nint error);
         ThrowIfError(error);
         if (table == 0)
-            return new Result([], [], [], 0, checked((long)processed));
+            return new Result([], [], 0, checked((long)processed));
 
         try
         {
@@ -258,12 +290,12 @@ public static partial class Spi
         int slots = columns * batchSize;
         Span<nint> pointers = slots <= batchSlots ? stackalloc nint[slots] : new nint[slots];
         Span<byte> nulls = slots <= batchSlots ? stackalloc byte[slots] : new byte[slots];
-        var types = new OID[columns];
-        var names = new string[columns];
+        Span<OID> types = columns <= batchSlots ? stackalloc OID[columns] : new OID[columns];
+        var metadata = new Column[columns];
         var cells = new object[checked(count * columns)];
         pldotnet_GetColProps(table, types, pointers);
         for (int col = 0; col < columns; col++)
-            names[col] = Marshal.PtrToStringUTF8(pointers[col])!;
+            metadata[col] = new Column(Marshal.PtrToStringUTF8(pointers[col])!, types[col]);
 
         // Reuse the name slots for borrowed Datums. Copy into a single
         // row-major buffer so a short row needs no separate object array.
@@ -283,7 +315,7 @@ public static partial class Spi
             }
         }
 
-        return new Result(names, types, cells, count, 0);
+        return new Result(metadata, cells, count, 0);
     }
 
     private static void ThrowIfError(IntPtr error)
@@ -356,18 +388,18 @@ public static partial class Spi
     [DllImport("pldotnet")]
     private static extern void pldotnet_FreeTable(IntPtr table);
 
-    internal sealed class Result(string[] names, OID[] types, object[] cells, int rowCount, long affected)
-    {
-        public string[] Names { get; } = names;
+    internal readonly record struct Column(string Name, OID Type);
 
-        public OID[] Types { get; } = types;
+    internal sealed class Result(Column[] columns, object[] cells, int rowCount, long affected)
+    {
+        public Column[] Columns { get; } = columns;
 
         public int RowCount { get; } = rowCount;
 
         public ReadOnlySpan<object> Row(int row)
         {
             if ((uint)row >= (uint)RowCount) throw new IndexOutOfRangeException();
-            return cells.AsSpan(row * Types.Length, Types.Length);
+            return cells.AsSpan(row * Columns.Length, Columns.Length);
         }
 
         public long Affected { get; } = affected;

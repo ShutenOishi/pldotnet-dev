@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
@@ -24,6 +25,15 @@ public static class SpiDb
     /// <summary>Shared default options for this backend and context type.</summary>
     public static DbContextOptions<T> Options<T>() where T : DbContext => Defaults<T>.Options;
 
+    private static class NoTracking<T> where T : DbContext
+    {
+        internal static readonly DbContextOptions<T> Options = Configure(new DbContextOptionsBuilder<T>())
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking).Options;
+    }
+
+    /// <summary>Shared options for queries that do not need change tracking.</summary>
+    public static DbContextOptions<T> NoTrackingOptions<T>() where T : DbContext => NoTracking<T>.Options;
+
     public static DbContextOptionsBuilder<T> Configure<T>(DbContextOptionsBuilder<T> builder)
         where T : DbContext
     {
@@ -43,36 +53,49 @@ internal sealed class SpiRelationalConnection(RelationalConnectionDependencies d
     protected override DbConnection CreateDbConnection() => new SpiConnection();
 }
 
-internal sealed class SpiBatchFactory(ModificationCommandBatchFactoryDependencies dependencies)
+internal sealed class SpiBatchFactory(ModificationCommandBatchFactoryDependencies dependencies,
+    IDbContextOptions options)
     : IModificationCommandBatchFactory
 {
-    public ModificationCommandBatch Create() => new SpiModificationBatch(dependencies);
+    // Bound the cost of binding the batch's parameters to each statement.
+    private readonly int size = Math.Min(16, RelationalOptionsExtension.Extract(options).MaxBatchSize ?? 16);
+
+    public ModificationCommandBatch Create() => new SpiModificationBatch(dependencies, size);
 }
 
-// One DML statement per SPI call. RETURNING carries generated values.
-// Without RETURNING use SPI_processed for optimistic concurrency.
-internal sealed class SpiModificationBatch(ModificationCommandBatchFactoryDependencies dependencies)
+// Share the EF command and binding across a small group. Each DML
+// statement still executes separately in SPI with its own row count.
+internal sealed class SpiModificationBatch(ModificationCommandBatchFactoryDependencies dependencies, int size)
     : ReaderModificationCommandBatch(dependencies)
 {
-    protected override int MaxBatchSize => 1;
+    protected override int MaxBatchSize => size;
+
+    protected override bool IsValid() => ParameterValues.Count <= 64 && base.IsValid();
 
     protected override void Consume(RelationalDataReader reader)
     {
-        var command = ModificationCommands[0];
-        if (ResultSetMappings[0].HasFlag(ResultSetMapping.HasResultRow))
+        var results = reader.DbDataReader;
+        for (int i = 0; i < ModificationCommands.Count; ++i)
         {
-            if (reader.Read())
-            {
-                command.PropagateResults(reader);
-                if (!reader.Read()) return;
-            }
-        }
-        else if (reader.DbDataReader.RecordsAffected == 1)
-        {
-            return;
-        }
+            if (i > 0 && !results.NextResult())
+                throw new InvalidOperationException("Missing SPI modification result.");
 
-        throw new DbUpdateConcurrencyException("SPI expected exactly one modified row.", command.Entries);
+            var command = ModificationCommands[i];
+            if (ResultSetMappings[i].HasFlag(ResultSetMapping.HasResultRow))
+            {
+                if (reader.Read())
+                {
+                    command.PropagateResults(reader);
+                    if (!reader.Read()) continue;
+                }
+            }
+            else if ((results is SpiDataReader spi ? spi.CurrentAffected : results.RecordsAffected) == 1)
+            {
+                continue;
+            }
+
+            throw new DbUpdateConcurrencyException("SPI expected exactly one modified row.", command.Entries);
+        }
     }
 
     protected override Task ConsumeAsync(RelationalDataReader reader, CancellationToken cancellationToken = default)
@@ -98,10 +121,12 @@ internal sealed class SpiBatchExecutor : IBatchExecutor
         IRelationalConnection connection, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (connection.DbConnection is not SpiConnection)
+        if (connection.DbConnection is not SpiConnection spi)
             throw new InvalidOperationException("SaveChanges requires an SPI connection.");
 
+        var previous = spi.SaveToken;
         connection.Open();
+        spi.SaveToken = token;
         try
         {
             var scope = Spi.BeginSave();
@@ -115,6 +140,7 @@ internal sealed class SpiBatchExecutor : IBatchExecutor
                     batch.Execute(connection);
                     count += batch.ModificationCommands.Count;
                 }
+                token.ThrowIfCancellationRequested();
                 success = true;
                 return count;
             }
@@ -125,6 +151,7 @@ internal sealed class SpiBatchExecutor : IBatchExecutor
         }
         finally
         {
+            spi.SaveToken = previous;
             connection.Close();
         }
     }

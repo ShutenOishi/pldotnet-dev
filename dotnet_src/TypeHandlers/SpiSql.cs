@@ -12,6 +12,31 @@ namespace PlDotNET.Handler;
 /// </summary>
 internal static class SpiSql
 {
+    // SQL rewriting depends only on the original text and the ordered
+    // parameter names. Resolve OIDs, values and null flags on every execution.
+    internal sealed class Rewrite
+    {
+        private readonly string original;
+        private readonly string[] names;
+        internal string[] Statements { get; }
+
+        internal Rewrite(string sql, NpgsqlParameterCollection parameters, string[] statements)
+        {
+            original = sql;
+            Statements = statements;
+            names = new string[parameters.Count];
+            for (int i = 0; i < names.Length; ++i) names[i] = parameters[i].ParameterName;
+        }
+
+        internal bool Matches(string sql, NpgsqlParameterCollection parameters)
+        {
+            if (sql != original || names.Length != parameters.Count) return false;
+            for (int i = 0; i < names.Length; ++i)
+                if (names[i] != parameters[i].ParameterName) return false;
+            return true;
+        }
+    }
+
     public static bool CanExecuteDirectly(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql) || sql.Contains('\0'))

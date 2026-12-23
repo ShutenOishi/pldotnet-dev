@@ -309,9 +309,10 @@ namespace PlDotNET.Handler
         // is bound. Use the PL handler types without opening a client socket.
         public static OID ParameterOid(NpgsqlParameter parameter)
         {
-            if (parameter.NpgsqlDbType != NpgsqlDbType.Unknown)
+            var dbType = parameter.NpgsqlDbType;
+            if (dbType != NpgsqlDbType.Unknown)
             {
-                return (OID)NpgsqlHelper.FindOid(parameter.NpgsqlDbType);
+                return (OID)NpgsqlHelper.FindOid(dbType);
             }
 
             object? value = parameter.Value;

@@ -1,5 +1,21 @@
 # PL/C# measurements and engineering decisions
 
+## EF command and modification batches
+
+The adapter uses Npgsql's batch command for parameter storage, retains the last bounded placeholder rewrite on the context's logical connection and combines column names and types in one metadata array. Repeated commands still bind fresh data. EF can now send up to 16 modifications in one command. SPI still executes the statements individually, with an outer rollback scope for the whole save.
+
+Local Ubuntu x64, PG19.0 (`-O1`), .NET 11.0.0 ReadyToRun. Order A B B A A B, with A at `af821f6`. Each [EF count](../tests/efbench/Bench.cs) variant ran in three fresh backends per build with 50 untimed calls after the first. [The write workload](../tests/performance/ef-save.sql) used another three backends per build, one warmup and nine checked batches each. Each batch created one context and saved 16 sets of 16 identity rows. It checked generated keys, amounts and cumulative row counts.
+
+| Workload | Median ms before → after | Managed bytes per warm query or inserted row |
+| --- | ---: | ---: |
+| First LINQ count | 457.63 → 409.68 | — |
+| First compiled count | 404.04 → 412.65 | — |
+| 500 warm LINQ counts | 44.75 → 48.13 | 7,162 → 6,538 |
+| 500 warm compiled counts | 10.93 → 11.03 | 2,896 → 2,272 |
+| 256 inserts with generated keys | 16.58 → 13.10 | 8,019 → 5,971 |
+
+These runs show lower managed allocation. Both warm query medians rose slightly. Warm compiled ranges were 9.18–40.23 → 10.19–11.40 ms. Insert ranges were 10.73–120.59 → 11.11–162.63 ms, with large outliers early in each session. Treat elapsed times as descriptive.
+
 ## Scalar result delivery after `63044cc`
 
 A temporary probe on Ubuntu x64, PG19.0 (`-O1`) and .NET 11.0.0 ReadyToRun timed [the positional count](../tests/performance/scalars.sql) at `63044cc`. Three fresh sessions each ran one untimed batch and nine measured batches of 5,000 calls. Median batch averages in µs per call were 0.14 for managed validation and binding, 0.21 entering the subtransaction, 0.21 checking the plan context, 0.06 finding the plan, 6.87 executing it, 0.61 checking the result and releasing the subtransaction, and 0.15 for managed conversion and tuple table cleanup. These intervals include clock reads and scheduling. The managed interval around the entire native call was 8.29 µs and overlaps the native timings.

@@ -280,3 +280,36 @@ DO $$
     }
 $$ LANGUAGE plcsharp;
 ROLLBACK;
+
+-- One connection, multiple commands with the same SQL. Binding also
+-- depends on the ordered names. Values, OIDs and NULL flags are never cached.
+DO $$
+    using var conn = new SpiConnection();
+    conn.Open();
+    const string sql = "SELECT @a AS \"Tag\", @b AS \"tag\", '@a; @b' AS literal /* @a */";
+    foreach (var order in new[] { false, false, true, true, false })
+    {
+        foreach (object value in new object[] { 42, "日本語", DBNull.Value })
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            if (order) cmd.Parameters.AddWithValue("b", NpgsqlDbType.Integer, -42);
+            cmd.Parameters.AddWithValue("a", value is int ? NpgsqlDbType.Integer : NpgsqlDbType.Text, value);
+            if (!order) cmd.Parameters.AddWithValue("b", NpgsqlDbType.Integer, -42);
+            using var row = cmd.ExecuteReader();
+            if (!row.Read() || !Equals(row["Tag"], value) || row.GetOrdinal("TAG") != 0
+                || !Equals(row["tag"], -42) || row.GetString(2) != "@a; @b" || row.Read())
+                throw new Exception("stale rewrite or column metadata");
+        }
+    }
+    using var multi = conn.CreateCommand();
+    multi.CommandText = "SELECT @v; SELECT @v + 1";
+    multi.Parameters.AddWithValue("v", NpgsqlDbType.Integer, 41);
+    for (int i = 0; i < 2; ++i)
+    {
+        using var rows = multi.ExecuteReader();
+        if (!rows.Read() || rows.GetInt32(0) != 41 || !rows.NextResult()
+            || !rows.Read() || rows.GetInt32(0) != 42 || rows.NextResult())
+            throw new Exception("lost statement boundary");
+    }
+$$ LANGUAGE plcsharp;
