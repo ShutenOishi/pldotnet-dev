@@ -1,10 +1,57 @@
 # PL/C# measurements and engineering decisions
 
+## Phase 6 results on PG19
+
+**Returned SPI counts were within 2.5% of PL/pgSQL in all four jobs.** Positional readers and integer sets were also within that range. Integer calls, UTF-8 span echoes and two-column sets took less time than PL/pgSQL. Ordinary string echoes and counts executed inside C# took longer.
+
+[Run 51309783084](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51309783084) tested the final code revision `cde6567` on PostgreSQL 19.0 x64 with .NET 10.0.16 and 11.0.1. Each job passed 569 SQL assertions, 436 xUnit tests and the separate EF, warmup and cache checks. The [recorded CI medians and ranges](phase6-final-ci.csv) come from the four `benchmarks.json` artifacts. Filter by run ID to separate this snapshot from the earlier [paired EF comparison](#typed-integer-projections-and-generated-keys). PG15–18 have [experimental build support](windows-support.md#postgresql-1518-readiness) and no CI measurements here.
+
+### Warm PL/C# versus PL/pgSQL
+
+Each cell divides the PL/C# median elapsed time by the matching PL/pgSQL median. **Below 1× favors PL/C#.** [The harness](../tests/performance/warm.sql) rotates the order of PL/C#, PL/pgSQL and plain SQL in the same backend and transaction. Each variant gets one warmup and nine timed rounds with checked results. A round covers 100,000 scalar calls or output rows, or 5,000 SPI calls. Both text variants echo the same 256 ASCII bytes.
+
+| Warm workload | Windows .NET 10 | Windows .NET 11 | Linux .NET 10 | Linux .NET 11 |
+| --- | ---: | ---: | ---: | ---: |
+| No arguments | 0.853× | 0.938× | 0.839× | 0.802× |
+| Strict integer | 0.843× | 0.877× | 0.785× | 0.722× |
+| Integer, half NULL | 0.843× | 0.898× | 0.805× | 0.773× |
+| Text echo, UTF-8 span | 0.867× | 0.918× | 0.830× | 0.741× |
+| Text echo, string | 1.084× | 1.196× | 1.149× | 1.024× |
+| Integer set | 0.990× | 1.016× | 0.987× | 1.012× |
+| Two-column table | 0.383× | 0.494× | 0.423× | 0.424× |
+| Dynamic record | 0.597× | 0.705× | 0.632× | 0.577× |
+| SPI reader, positional | 0.994× | 1.008× | 0.990× | 1.020× |
+| SPI reader, command | 1.056× | 1.021× | 1.058× | 1.093× |
+| SPI count, returned query | 1.024× | 1.000× | 1.015× | 1.010× |
+| SPI count, positional | 1.156× | 1.148× | 1.135× | 1.183× |
+| SPI count, command | 1.243× | 1.175× | 1.211× | 1.269× |
+
+For the Windows .NET 11 returned count, PL/C# took 16.377 ms (15.807–17.816) and PL/pgSQL took 16.383 ms (15.897–17.456). Treat that as parity. Plain SQL took 6.988 ms. These are report-only observations on shared runners. Load, tiering and garbage collection can move the medians. Compare each cell with its own control. Different jobs cannot establish a runtime ranking or a speed change between revisions.
+
+* The [UTF-8 span](deployment.md#utf-8-text-spans) result uses a strict byte-oriented function that returns its input unchanged. Use the string row for the usual C# mapping.
+* The [returned query](windows-support.md#returning-a-scalar-query) binds the original SQL arguments and runs after C# returns. SQL errors go directly to the caller. When C# must bind computed values or catch an error, use the positional or command API and budget for its recovery subtransaction.
+* The reader sums 5.5 rows per call on average. The dynamic record uses the same typed PL/pgSQL control as the two-column table. Set timings count output rows from one invocation.
+
+### Startup and EF Core
+
+Median milliseconds from the same four jobs. The cold scalar and first EF statement timers run from statement receipt through result evaluation in fresh backends using ReadyToRun. They include CLR startup and compilation of the scalar function or DLL wrapper. The LINQ and compiled timers start inside the [benchmark DLL](../tests/efbench/Bench.cs). Each uses a new context for the first count, then 50 untimed counts and 500 timed counts in that context. Each initial and 500-query figure is the median of three trials. The last column covers nine rounds per variant, each with 16 saves of 16 rows, alone or with one compiled read after every save.
+
+| Runner | Cold scalar | First EF statement | First LINQ / compiled | 500 LINQ / compiled | 256 inserts / with reads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows .NET 10 | 628.511 | 973.912 | 292.560 / 303.680 | 71.071 / 18.945 | 12.610 / 14.453 |
+| Windows .NET 11 | 362.801 | 544.803 | 162.760 / 172.990 | 15.489 / 4.394 | 4.980 / 5.741 |
+| Linux .NET 10 | 473.983 | 712.596 | 223.250 / 236.880 | 47.314 / 6.486 | 8.728 / 10.820 |
+| Linux .NET 11 | 596.980 | 925.024 | 294.140 / 289.630 | 70.733 / 16.036 | 12.586 / 14.315 |
+
+The [pool hook](warmup.md) can move compilation into connection setup. Model creation and query preparation are separate. The CSV lists setup times alongside subsequent calls, as well as the separate fresh and pooled context tests. The 500-query loop above excludes repeated SQL-to-C# calls.
+
+See [reproduction instructions](#how-to-reproduce-the-ci-measurements) for timing boundaries and the optional same-runner comparison. The sections below record earlier experiments and revisions.
+
 ## Interleaved EF reads and saves
 
 Run [ef-save.sql](../tests/performance/ef-save.sql) with `psql -XwqAt -v interleaved=1 -f tests/performance/ef-save.sql` after loading `scalars.sql`. Each measured round uses one context to insert 16 groups of 16 identity rows. After each save it clears the tracker and checks that a compiled query starting at the first new key sees 16 rows. This exercises the separate bounded rewrites for saves and ordinary commands.
 
-Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun. A was `4f19899`, B was the save and query rewrite change. Both used the same fixture in order A B B A B A A B on the same VM and cluster for each runtime. Each pass used a fresh backend with one untimed and nine measured rounds. Each median covers 36 rounds per build, including the cost of the interleaved counts.
+Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun. A was `4f19899`, B was `5f85102`, which separates the save and query rewrites. Both used the same fixture in order A B B A B A A B on the same VM and cluster for each runtime. Each pass used a fresh backend with one untimed and nine measured rounds. Each median covers 36 rounds per build, including the cost of the interleaved counts.
 
 | Runtime | Median ms before → after | Min–max ms before → after | Managed bytes per inserted row |
 | --- | ---: | ---: | ---: |
@@ -14,6 +61,19 @@ Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun. A was `4f19899`, B was the save an
 The managed allocation medians fell by 483.25 bytes per inserted row on both runtimes. The elapsed medians moved in opposite directions. This workload favors alternating stable query shapes. It trades a second bounded SQL rewrite per connection for less repeated parsing.
 
 ## Typed integer projections and generated keys
+
+[Paired run 51260399133](https://github.com/ShutenOishi/pldotnet-dev/actions/runs/51260399133) measured `4f19899` first and `54d713a` second on each PG19 runner, with separate installations and the same benchmark driver and fixtures. Arrows show reference → candidate medians in milliseconds. Each projection batch reads 256 integers in each of 100 queries. The [recorded results](phase6-final-ci.csv) include ranges and managed bytes per operation.
+
+| Runner | 100 projections | 500 warm compiled counts | 256 identity inserts |
+| --- | ---: | ---: | ---: |
+| Windows .NET 10 | 20.833 → 16.760 | 21.103 → 18.782 | 12.113 → 12.257 |
+| Windows .NET 11 | 17.497 → 15.670 | 7.663 → 7.528 | 10.847 → 10.894 |
+| Linux .NET 10 | 12.058 → 10.921 | 5.020 → 5.084 | 7.779 → 7.844 |
+| Linux .NET 11 | 12.136 → 11.271 | 5.291 → 5.131 | 8.539 → 8.521 |
+
+The projection medians fell on all four runners and managed allocations fell by about 6,144 bytes per 256-value query. Count and insert timings moved both ways. The fixed order leaves room for drift. For example, the Windows .NET 11 PL/pgSQL control for the returned count fell from 27.892 to 24.143 ms while PL/C# fell from 28.632 to 24.805 ms. Both ratios round to 1.03×.
+
+### Earlier local pair
 
 Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun, comparing `54d713a` with the typed reader on the same VM and cluster per runtime. Each fresh backend ran [100 compiled projections](../tests/performance/ef-reader.sql), [256 identity inserts](../tests/performance/ef-save.sql) and [500 compiled counts](../tests/efbench/Bench.cs) in that order. .NET 10 ran B A A B and .NET 11 ran A B B A with A as the reference. Each projection round checked 25,600 rows summing to 3,302,400. Each insert round checked the generated values and row count. Each count loop checked a sum of 2,750.
 
@@ -99,7 +159,7 @@ A follow-up experiment on the same local host encoded SQL directly into a single
 
 ## EF command and modification batches
 
-The adapter uses Npgsql's batch command for parameter storage, retains the last bounded placeholder rewrite on the context's logical connection and combines column names and types in one metadata array. Repeated commands still bind fresh data. EF can now send up to 16 modifications in one command. SPI still executes the statements individually, with an outer rollback scope for the whole save.
+At this revision the adapter used Npgsql's batch command for parameter storage, retained one bounded placeholder rewrite on the logical connection and combined column names and types in one metadata array. Since `5f85102` it retains [separate rewrites for saves and other commands](#interleaved-ef-reads-and-saves). Repeated commands still bind fresh data. EF can now send up to 16 modifications in one command. SPI still executes the statements individually, with an outer rollback scope for the whole save.
 
 Local Ubuntu x64, PG19.0 (`-O1`), .NET 11.0.0 ReadyToRun. Order A B B A A B, with A at `af821f6`. Each [EF count](../tests/efbench/Bench.cs) variant ran in three fresh backends per build with 50 untimed calls after the first. [The write workload](../tests/performance/ef-save.sql) used another three backends per build, one warmup and nine checked batches each. Each batch created one context and saved 16 sets of 16 identity rows. It checked generated keys, amounts and cumulative row counts.
 
@@ -134,7 +194,7 @@ Local Ubuntu x64 PG19.0 ReadyToRun. Three fresh backends per runtime each ran on
 | .NET 11.0.0 | 108.66 → 75.32 | 67,945 → 44,401 | 61.67–526.99 → 38.92–309.14 |
 | .NET 10.0.16 | 98.83 → 74.04 | 65,769 → 43,153 | 57.99–397.54 → 35.72–282.80 |
 
-The allocation reduction is about 23 KB per call in this workload. The timing ranges overlap substantially. The default configuration is shared per context type within a backend. No context, tracked entities or SPI connection are pooled.
+The allocation reduction is about 23 KB per call in this workload. The timing ranges overlap substantially. The default configuration is shared per context type within a backend. Both variants in this comparison create a fresh context. The separate [pool comparison](#context-pooling) uses `SpiDb.Rent<T>()`.
 
 ## Paired PG19 results through 333b652
 
@@ -151,7 +211,7 @@ Median milliseconds for 100,000 rows or 5,000 SPI calls, nine timed rounds. The 
 | Linux .NET 11 | 74.967 → 8.480 | 61.900 → 13.125 | 26.050 → 25.482 | 22.610 → 20.940 |
 | Linux .NET 10 | 55.134 → 7.591 | 48.746 → 11.332 | 26.129 → 24.976 | 22.694 → 21.795 |
 
-The two-column table improved by 6.8–8.8× and the dynamic record by 3.9–4.7×. The corresponding PL/pgSQL controls moved by less than 5% either way. Dynamic records saved 384 managed bytes per row. Command readers saved 216 bytes per call, and the EF LINQ and compiled workloads each saved 72 bytes per query. Command count allocations stayed flat. The Windows .NET 11 PL/pgSQL count itself fell from 37.852 to 32.586 ms. The C# / PL/pgSQL count ratio moved from 1.35× to 1.27× there and from 1.26× to 1.27× on Windows .NET 10. The count gap remains.
+The two-column table improved by 6.8–8.8× and the dynamic record by 3.9–4.7×. The corresponding PL/pgSQL controls moved by less than 5% either way. Dynamic records saved 384 managed bytes per row. Command readers saved 216 bytes per call, and the EF LINQ and compiled workloads each saved 72 bytes per query. Command count allocations stayed flat. The Windows .NET 11 PL/pgSQL count itself fell from 37.852 to 32.586 ms. The C# / PL/pgSQL count ratio moved from 1.35× to 1.27× there and from 1.26× to 1.27× on Windows .NET 10. This comparison predates [returned scalar queries](#returning-a-scalar-query).
 
 ### Opt-in APIs within the candidate
 
@@ -413,7 +473,7 @@ The arrows show the baseline followed by the revised build. A single value in a 
 
 Strict integer batch time dropped 17.1% on .NET 10 and 16.7% on .NET 11. SRF time dropped 22.8% and 22.6%. On both targets the adapter saved 800 managed bytes per count, 784 per reader call and 584 per warm EF query for both shapes. The measured SPI times fell 12–15%, but the corresponding PL/pgSQL controls also fell 10–11% and SQL controls fell 21–22%. These runs cannot attribute the whole timing difference to the adapter. Cold ReadyToRun time actually rose 4.4% and 2.0% against the reference.
 
-These are combined build changes. The allocation deltas are more repeatable than timing differences. The short text echo still constructs a managed string. The build keeps default tiering, ReadyToRun packaging and the existing delegate cache. The SQL adapter still prepares each statement separately. Reusing plans would need tests for schema changes, parameter types, role changes, search paths and nested execution. The public mutable type dictionaries retain their API. Replacing them with frozen collections would change that contract.
+These are combined build changes. The allocation deltas are more repeatable than timing differences. The short text echo still constructs a managed string. The build keeps default tiering, ReadyToRun packaging and the existing delegate cache. These builds prepared each statement separately. Version 0.11 introduced [bounded SPI plan reuse](deployment.md#spi-plan-reuse) with [invalidation tests](../tests/spiplans.sql). The public mutable type dictionaries retain their API. Replacing them with frozen collections would change that contract.
 
 ### Linux CI comparison
 
@@ -455,7 +515,7 @@ The current workflow pins the reference to `54d713a` and copies the same warm SQ
 - **Scalars.** The dispatch control returns 1 with no input. The strict integer adds 1. Text echoes 256 ASCII characters per row and SQL sums the byte lengths. The non-strict integer adds 1 with alternating NULL inputs and SQL maps NULL results to −1. The SQL expressions read the same 100,000-row temporary table. They avoid the language call and can exploit PostgreSQL's own representation of text.
 - **Sets.** A single invocation produces integers 1 through 100,000 via C# `yield return` or PL/pgSQL `RETURN NEXT`. Each result is summed, as is the SQL `generate_series` control. Throughput counts output rows.
 - **SPI.** Each batch issues 5,000 parameterized counts or reads and sums matching rows. The temporary table contains amounts 1 through 10 and the minimum cycles through all ten values. The original C# workloads use a fresh disconnected command with a positional integer parameter. Their `_positional` variants use typed tuples. The `spi_scalar_query` variant appears when the build defines `bench_query_count`. It runs the final statement after C# returns and binds the original SQL arguments. PL/pgSQL uses static SQL with a variable, including a row loop for the reader. PostgreSQL can reuse a plan there. Since 0.11 the engine reuses [bounded SPI plans](deployment.md#spi-plan-reuse) and keeps a subtransaction per statement executed from inside C#. Older revisions use `SPI_execute_with_args` for each call. Plain SQL uses correlated subqueries with the same filter and computes the reader sum in SQL. It is a reference for the result, without the cost of delivering individual rows to user code.
-- **Additional SPI and EF workloads.** The driver runs [scalar-rows.sql](../tests/performance/scalar-rows.sql) and [ef-context.sql](../tests/performance/ef-context.sql) in fresh backends after the main warm workloads. Both alternate variants over one warmup and nine measured rounds. `spi_first` reports 1,000 scalar calls with one or 128 rows returned per command. `ef_context` reports 500 separate invocations of a compiled query, each with its own context. `rebuild` explicitly constructs a new builder. `defaults` calls `SpiDb.Options<T>()`. This builds new options on the historical `118eb4a` reference and uses shared defaults on `63044cc` and later. The driver also runs [ef-save.sql](../tests/performance/ef-save.sql) in a separate backend, measuring 256 tracked inserts per round after a full untimed batch. [The integer projection](../tests/performance/ef-reader.sql) checks 100 compiled queries of 256 rows each per round.
+- **Additional SPI and EF workloads.** The driver runs [scalar-rows.sql](../tests/performance/scalar-rows.sql) and [ef-context.sql](../tests/performance/ef-context.sql) in fresh backends after the main warm workloads. Both alternate variants over one warmup and nine measured rounds. `spi_first` reports 1,000 scalar calls with one or 128 rows returned per command. `ef_context` reports 500 separate invocations of a compiled query, each with its own context. `rebuild` explicitly constructs a new builder. `defaults` calls `SpiDb.Options<T>()`. This builds new options on the historical `118eb4a` reference and uses shared defaults on `63044cc` and later. The `ef_pool` pair alternates fresh and rented contexts with the same compiled count. The driver runs [ef-save.sql](../tests/performance/ef-save.sql) in separate backends for 256 tracked inserts alone (`identity`) and with 16 compiled reads (`interleaved`), each after a full untimed batch. [The integer projection](../tests/performance/ef-reader.sql) checks 100 compiled queries of 256 rows each per round.
 - **Allocations.** The [same counter](../tests/performance/scalars.sql) as [allocations.sql](../tests/allocations.sql) runs just outside the warm timers. Divide the delta of `GC.GetAllocatedBytesForCurrentThread()` by operations. EF samples the same counter inside its DLL. These values include measurement overhead and exclude native memory, other threads and retained size. A displayed zero describes the observed counter delta.
 - **Cold calls.** Three pairs alternate R2R-first and IL-first order, starting with R2R. The server measures from statement receipt to evaluation of the materialized result of `bench_scalar(41)`, verified as 42. This includes CLR initialization, first compilation of an existing SQL function and execution. It excludes connection setup. Both builds are framework-dependent Release publishes. Only the extension publish changes, with framework and tiering settings left at their defaults. Filesystem caches are left warm.
 - **EF Core.** [EfBench](../tests/efbench) runs three paired trials of runtime-model LINQ and a static `EF.CompileQuery` delegate, reversing order between pairs and using a fresh backend for each variant. The stopwatch starts in the prebuilt method before constructing the context. The first count must return 10. CLR startup, compiling the wrapper and creating the table are outside this timer. After 50 additional checked queries, 500 counts in the same context must sum to 2,750. These in-method timings exclude repeated SQL-to-C# dispatch.

@@ -85,7 +85,7 @@ Loading the library at session startup requests the CLR even if `pldotnet.warmup
 
 Startup handles each target separately. Warnings name the failing signature or runtime and carry the original SQLSTATE. Excess entries generate a warning and are skipped. A missing native library or dependency can still prevent login under PostgreSQL's preload rules. A fatal CLR or native crash cannot be isolated by a SQL subtransaction. Keep a separate administrative login.
 
-Preloading moves latency to connection setup. To undo the example, reset the two role settings and reconnect. If the role had its own preload list before the change, restore that list in place of the second reset.
+Preloading moves latency to connection setup. The [PG19 measurements](measurements.md#startup-and-ef-core) record setup and the next statement separately. To undo the example, reset the two role settings and reconnect. If the role had its own preload list before the change, restore that list in place of the second reset.
 
 ```sql
 ALTER ROLE app_reader IN DATABASE appdb RESET pldotnet.warmup;

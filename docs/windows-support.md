@@ -55,15 +55,15 @@ PLDOTNET_RUNTIME=10 ./scripts/linux-ci.sh
 PLDOTNET_RUNTIME=11 ./scripts/linux-ci.sh
 ```
 
-With the desired PG19 `pg_config` first on `PATH`, the manual PGXS build into a fresh staging directory is
+With the desired PG19 `pg_config` first on `PATH`, use a clean build tree and a fresh staging directory. The ZIP checker accepts the layout without optional LLVM bitcode. For a server built with LLVM, pass `with_llvm=no` to both steps when staging a ZIP for this checker.
 
 ```sh
 export DOTNET_ROOT="$(dirname "$(realpath "$(command -v dotnet)")")"
-make -j2
-make pldotnet-install DESTDIR="$PWD/stage"
+make -j2 with_llvm=no
+make pldotnet-install with_llvm=no DESTDIR="$PWD/stage"
 ```
 
-Use `make pldotnet-install READY_TO_RUN=false DESTDIR="$PWD/stage"` for IL only. PGXS links the SDK's static nethost. Package paths relative to the same PostgreSQL prefix as on the destination. The Linux CI archive assumes a single source-build prefix. Distribution packages can split `pg_config --pkglibdir`, `--sharedir` and documentation across different roots. Check those locations before staging. For a custom Linux layout, use the absolute path of the same `pg_config` that built the extension. This example packages a fresh staging tree relative to the common parent of its library, shared and documentation directories.
+Add `READY_TO_RUN=false` to the install command for IL only. PGXS links the SDK's static nethost. Package paths relative to the same PostgreSQL prefix as on the destination. The Linux CI archive assumes a single source-build prefix. Distribution packages can split `pg_config --pkglibdir`, `--sharedir` and documentation across different roots. Check those locations before staging. For a custom Linux layout, use the absolute path of the same `pg_config` that built the extension. This example packages a fresh staging tree relative to the common parent of its library, shared and documentation directories.
 
 ```sh
 pg_config_path="$(command -v pg_config)"
@@ -78,7 +78,11 @@ Use a new ZIP filename. Updating an existing archive can leave obsolete files. F
 
 ## PostgreSQL 15–18 readiness
 
-PG19 x64 remains the CI and ZIP target. An experimental Linux x64 build against Ubuntu 24.04 PGDG server packages 15.20, 16.16, 17.12 and 18.7 passed `scripts/verify.py` locally with .NET 10.0.16 and 11.0.0. Each used a separately compiled module with matching headers, a disposable UTF-8 cluster, JIT disabled, 569 SQL assertions and the additional warmup, plan, EF, cancellation and resource tests. The native probe used GCC and the SDK's static nethost. A follow-up staged the native module, scripts and notices through each distribution's PGXS with `with_llvm=no`. Each ZIP passed the layout check with the same two Linux x64 managed publishes and its own `--pg-config`. These checks do not establish Windows import-library compatibility, LLVM bitcode packaging or benchmark results on those majors.
+**PG19 x64 is the primary target and the only major in CI.** The four jobs use Windows and Linux with .NET 10 and 11. CI ZIPs are evaluation builds for PG19.
+
+PG15–18 have experimental build support. Earlier local tests on Ubuntu 24.04 x64 with PGDG 15.20, 16.16, 17.12 and 18.7 used separate native modules and disposable UTF-8 clusters with JIT disabled. Both runtimes passed 569 SQL assertions and the additional warmup, plan, EF, cancellation and resource tests. A later local .NET 11 run also passed 436 xUnit tests and the cache checks on each major. These tests predate the final diagnostics changes.
+
+At `cde6567`, local Linux PGXS builds with Clang and LLVM 23 staged the native module, five bitcode objects, their index, scripts and notices for all five majors. This was a build and staging check. The ZIP checker still rejects bitcode files. PG15–18 still need CI coverage of installation, runtime behavior and packages, including Windows import libraries. The [performance results](measurements.md) cover PG19 only.
 
 The version guards account for PG15's shared GUC array and older ACL functions, PG15–16 row descriptor comparisons, the compatibility setting group rename and PG19's new GUC layout and callback type. PG15–16 may use value-per-call for more composite sets. SPI connection metadata and EF's SQL dialect use the server header major. Regenerate version-sensitive precompiled EF models for the target server. The offline default remains PG19.
 
@@ -98,6 +102,8 @@ For an experimental build, use a fresh checkout or clean build tree per major, s
 Use the inner `pldotnet-win-x64.zip` or `pldotnet-linux-x64.zip` inside a CI artifact. Its root corresponds to the PostgreSQL installation prefix. The outer artifact includes logs and test reports. From the matching checkout, run `python scripts/check-package.py path/to/pldotnet-win-x64.zip windows` or `python3 scripts/check-package.py path/to/pldotnet-linux-x64.zip linux`. The checker verifies ZIP integrity, compares templates, installation checks, extension scripts and notices with the checkout, and checks the runtime targets and declared runtime dependencies. Verify provenance separately.
 
 Stage files as an administrator. Stop the server before replacing the native module and managed directories. Preserve and review any approved function DLLs. Keep the ZIP's directory structure and protect it from writes by the server identity. Start the server and run `CREATE EXTENSION pldotnet;` in a new database. For an existing C#-only 0.9, 0.10 or 0.11 catalog, back up and rehearse `ALTER EXTENSION pldotnet UPDATE TO '0.12';` before deploying. The upgrade preserves the SQL handlers and adds [optional warmup functions](warmup.md). It cannot update binary files or migrate historical F# functions. Old DLL declarations containing paths need to be rewritten as described in the [deployment policy](deployment.md).
+
+### Installation check
 
 After installation, use a fresh administrator connection to the target database. The [installation check](../check-install.sql) ships beside `LICENSE` and `NOTICE` and can also run from this checkout.
 
