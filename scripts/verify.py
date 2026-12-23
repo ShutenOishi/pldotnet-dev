@@ -43,6 +43,7 @@ psql("-c", """BEGIN;
     END $$;
     ROLLBACK""")
 psql("-f", "tests/smoke.sql")
+psql("-f", "check-install.sql")
 psql("-c", """SET check_function_bodies = off;
     CREATE SCHEMA "warm;up";
     CREATE FUNCTION warm_invalid() RETURNS integer LANGUAGE plcsharp AS 'invalid C#';

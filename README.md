@@ -20,7 +20,7 @@ CREATE FUNCTION plus_one(i integer) RETURNS integer
 SELECT plus_one(41);
 ```
 
-The expected result is `42`. See [the SQL tests](tests/csharp) for nullable inputs, records, sets, array and range handling, anonymous blocks, procedures and triggers. The [type mappings](dotnet_src/TypeHandlers/Handler.cs) and [SPI examples](tests/csharp/testspi.sql) show which types and operations are implemented.
+The expected result is `42`. To check the installed catalog, runtime versions and SPI from a fresh connection, run [check-install.sql](check-install.sql) with psql as an administrator. See [the SQL tests](tests/csharp) for nullable inputs, records, sets, array and range handling, anonymous blocks, procedures and triggers. The [type mappings](dotnet_src/TypeHandlers/Handler.cs) and [SPI examples](tests/csharp/testspi.sql) show which types and operations are implemented.
 
 For byte-oriented text functions, [opt into UTF-8 spans](docs/deployment.md#utf-8-text-spans) to avoid decoding the input into a managed string.
 
