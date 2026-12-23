@@ -179,6 +179,9 @@ extern PGDLLEXPORT Datum plcsharp_inline_handler(PG_FUNCTION_ARGS);
  */
 extern PGDLLEXPORT Datum plcsharp_validator(PG_FUNCTION_ARGS);
 
+/* PostgreSQL 15's PG_FUNCTION_INFO_V1 only exports the finfo symbol. */
+extern PGDLLEXPORT Datum plcsharp_warmup(PG_FUNCTION_ARGS);
+
 extern void pldotnet_SetDotNetMethods(void);
 extern void pldotnet_InitBackend(void);
 extern void pldotnet_SessionWarmup(const char *targets);
