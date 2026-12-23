@@ -347,8 +347,13 @@ static void warm_function(Oid oid) {
 
     if (form->prolang != get_language_oid("plcsharp", false) ||
         !superuser_arg(form->proowner) ||
+#if PG_VERSION_NUM >= 160000
         object_aclcheck(ProcedureRelationId, oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
         object_aclcheck(NamespaceRelationId, form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
+#else
+        pg_proc_aclcheck(oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK ||
+        pg_namespace_aclcheck(form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
+#endif
         ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
             errmsg("warmup requires an executable, superuser-owned PL/C# routine")));
     pldotnet_GetFunctionDecl(oid, NULL, proc, false, false, &decl);
@@ -849,7 +854,12 @@ static Datum pldotnet_CompileAndRunUserFunction(const FunctionCallInfo fcinfo,
                  width == 1 && TupleDescAttr(rs->expectedDesc, 0)->atttypid == resultTypeId) ||
                 (result_type == TYPEFUNC_COMPOSITE && width > 0 && width <= SRF_BATCH_SLOTS &&
                  (decl.num_output_values == 0 || decl.num_output_values == width) &&
+#if PG_VERSION_NUM >= 170000
                  equalRowTypes(desc, rs->expectedDesc)))
+#else
+                 /* A stricter check may fall back to value-per-call. */
+                 equalTupleDescs(desc, rs->expectedDesc)))
+#endif
                 return materialize_srf(fcinfo, &decl, output);
         }
 

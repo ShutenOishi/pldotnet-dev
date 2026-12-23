@@ -1,4 +1,4 @@
-"""Exercise a fresh disposable PG19 database via libpq's PG* environment."""
+"""Exercise a fresh disposable PostgreSQL database via libpq's PG* environment."""
 from pathlib import Path
 import argparse
 import os
@@ -9,6 +9,8 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("managed", type=Path, help="installed pldotnet-managed directory")
 parser.add_argument("runtime", choices=["10", "11"])
+parser.add_argument("--postgres-major", type=int, choices=range(15, 20), default=19,
+                    help="expected PostgreSQL major (15-18 are experimental)")
 parser.add_argument("--xunit", action="store_true", help="also run the client tests in a new database")
 args = parser.parse_args()
 os.chdir(root)
@@ -24,7 +26,7 @@ shutil.copyfile(fixture / "bin/Release" / tfm / "CSharpTest.dll", allowlist / "C
 
 def psql(*extra):
     subprocess.run(["psql", "-X", "-w", "-q", "-v", "ON_ERROR_STOP=1",
-                    "-v", f"runtime={args.runtime}", *extra], check=True)
+                    "-v", f"runtime={args.runtime}", "-v", f"major={args.postgres_major}", *extra], check=True)
 
 psql("-c", """BEGIN;
     CREATE EXTENSION pldotnet VERSION '0.9';

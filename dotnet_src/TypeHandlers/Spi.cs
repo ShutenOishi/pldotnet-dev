@@ -16,6 +16,18 @@ public static partial class Spi
     // Bound stack use even for SQL with many parameters or result columns.
     private const int StackSlots = 16;
 
+    // The default also applies to offline model generation.
+    internal static int ServerMajor { get; private set; } = 19;
+
+    [DllImport("pldotnet")]
+    private static extern nint pldotnet_GetPostgreSqlVersion();
+
+    internal static void SetServerVersion()
+    {
+        string? version = Marshal.PtrToStringUTF8(pldotnet_GetPostgreSqlVersion());
+        if (Version.TryParse(version, out var parsed)) ServerMajor = parsed.Major;
+    }
+
     [ThreadStatic]
     private static int depth;
 

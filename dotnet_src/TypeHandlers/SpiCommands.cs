@@ -47,7 +47,7 @@ public sealed class SpiConnection : DbConnection
 
     public override string Database => "current_database";
     public override string DataSource => "PostgreSQL SPI";
-    public override string ServerVersion => "19.0";
+    public override string ServerVersion => $"{Spi.ServerMajor}.0";
     public override ConnectionState State => state;
 
     public override void Open()

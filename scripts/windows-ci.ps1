@@ -63,6 +63,7 @@ function Build-Extension {
     Invoke-Logged 'build' 'cmake.exe' @('--install', $build, '--config', 'Release', '--prefix', $stage)
     $package = Join-Path $logs 'pldotnet-win-x64.zip'
     Compress-Archive -Path "$stage\*" -DestinationPath $package -Force
+    Invoke-Logged 'package' 'python.exe' @('scripts/check-package.py', $package, 'windows')
     Expand-Archive -Path $package -DestinationPath $pg -Force
     Invoke-Logged 'versions' 'dotnet.exe' @('list', 'dotnet_src/PlDotNET.csproj', 'package', '--include-transitive', '--no-restore')
 }

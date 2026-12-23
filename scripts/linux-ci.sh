@@ -22,6 +22,7 @@ make pldotnet-install DESTDIR="$work/stage"
 stage=$work/stage$prefix
 (cd "$stage" && zip -qr "$work/pldotnet-linux-x64.zip" .)
 cp "$work/pldotnet-linux-x64.zip" logs/
+python3 scripts/check-package.py "$work/pldotnet-linux-x64.zip" linux
 unzip -q "$work/pldotnet-linux-x64.zip" -d "$prefix"
 initdb -D "$work/data" -U postgres -A trust --no-locale -E UTF8
 trap 'pg_ctl -D "$work/data" -m fast -w stop' EXIT

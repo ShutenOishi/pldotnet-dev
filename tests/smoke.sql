@@ -6,7 +6,20 @@ CREATE EXTENSION pldotnet;
 \else
 \set runtime 11
 \endif
+\if :{?major}
+\else
+\set major 19
+\endif
 SELECT set_config('smoke.runtime', :'runtime', false);
+SELECT set_config('smoke.major', :'major', false);
+
+DO $$
+    using var connection = new SpiConnection();
+    connection.Open();
+    if (!Equals(Spi.ExecuteScalar("SELECT current_setting('server_version_num')::int / 10000"),
+                Version.Parse(connection.ServerVersion).Major))
+        throw new Exception("SPI dialect does not match PostgreSQL");
+$$ LANGUAGE plcsharp;
 
 CREATE FUNCTION smoke_versions() RETURNS text AS $$
     return $".NET {Environment.Version}, Npgsql {typeof(NpgsqlParameter).Assembly.GetName().Version}";
@@ -86,7 +99,7 @@ DECLARE
     tags text := smoke_reader();
     recovery integer := smoke_recovery();
 BEGIN
-    IF current_setting('server_version_num')::int / 10000 <> 19 OR
+    IF current_setting('server_version_num')::int / 10000 <> current_setting('smoke.major')::int OR
        smoke_versions() NOT LIKE format('.NET %s.%%, Npgsql %s.%%',
            current_setting('smoke.runtime'), current_setting('smoke.runtime')) THEN
         RAISE EXCEPTION 'unexpected runtime versions';

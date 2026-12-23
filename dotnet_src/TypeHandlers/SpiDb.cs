@@ -39,7 +39,7 @@ public static class SpiDb
     {
         // Do not pass a DbConnection to the provider. Its connection service
         // expects an NpgsqlConnection and its update batch reads wire metadata.
-        builder.UseNpgsql(pg => pg.SetPostgresVersion(19, 0))
+        builder.UseNpgsql(pg => pg.SetPostgresVersion(Spi.ServerMajor, 0))
             .ReplaceService<IRelationalConnection, SpiRelationalConnection>()
             .ReplaceService<IModificationCommandBatchFactory, SpiBatchFactory>()
             .ReplaceService<IBatchExecutor, SpiBatchExecutor>();

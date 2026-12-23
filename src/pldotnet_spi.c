@@ -74,13 +74,31 @@ static void relation_changed(Datum arg, Oid relid) {
     invalidate_plans = true;
 }
 
-static void catalog_changed(Datum arg, SysCacheIdentifier cache, uint32 hash) {
+/* PG19 embeds the typed GUC fields and types the callback's cache ID. */
+#if PG_VERSION_NUM >= 190000
+#define GUC_STORAGE(g, kind) ((g)->_##kind.variable)
+typedef SysCacheIdentifier PlanCacheId;
+#else
+#define GUC_STORAGE(g, kind) (((struct config_##kind *)(g))->variable)
+typedef int PlanCacheId;
+#endif
+
+static void catalog_changed(Datum arg, PlanCacheId cache, uint32 hash) {
     invalidate_plans = true;
 }
 
 static void init_settings(void) {
     int n, count = 0;
+#if PG_VERSION_NUM >= 160000
     struct config_generic **all = get_guc_variables(&n);
+#else
+    /* PG15 returns the backend's live table. Filter only a private copy. */
+    struct config_generic **all;
+
+    n = GetNumConfigOptions();
+    all = palloc(sizeof(*all) * n);
+    memcpy(all, get_guc_variables(), sizeof(*all) * n);
+#endif
 
     for (int i = 0; i < n; ++i) {
         struct config_generic *g = all[i];
@@ -90,7 +108,12 @@ static void init_settings(void) {
         if ((g->flags & GUC_EXPLAIN) ||
             (g->group >= QUERY_TUNING_METHOD && g->group <= QUERY_TUNING_OTHER) ||
             g->group == CLIENT_CONN_LOCALE || g->group == COMPAT_OPTIONS_PREVIOUS ||
-            g->group == COMPAT_OPTIONS_OTHER || !strcmp(g->name, "row_security") ||
+#if PG_VERSION_NUM >= 170000
+            g->group == COMPAT_OPTIONS_OTHER ||
+#else
+            g->group == COMPAT_OPTIONS_CLIENT ||
+#endif
+            !strcmp(g->name, "row_security") ||
             !strcmp(g->name, "work_mem") || !strcmp(g->name, "hash_mem_multiplier") ||
             !strcmp(g->name, "max_parallel_workers_per_gather"))
             all[count++] = g;
@@ -104,11 +127,11 @@ static void init_settings(void) {
         struct config_generic *g = all[i];
 
         switch (g->vartype) {
-            case PGC_BOOL: plan_bools[nbools++].variable = g->_bool.variable; break;
-            case PGC_INT: plan_ints[nints++].variable = g->_int.variable; break;
-            case PGC_ENUM: plan_ints[nints++].variable = g->_enum.variable; break;
-            case PGC_REAL: plan_reals[nreals++].variable = g->_real.variable; break;
-            case PGC_STRING: plan_strings[nstrings++].variable = g->_string.variable; break;
+            case PGC_BOOL: plan_bools[nbools++].variable = GUC_STORAGE(g, bool); break;
+            case PGC_INT: plan_ints[nints++].variable = GUC_STORAGE(g, int); break;
+            case PGC_ENUM: plan_ints[nints++].variable = GUC_STORAGE(g, enum); break;
+            case PGC_REAL: plan_reals[nreals++].variable = GUC_STORAGE(g, real); break;
+            case PGC_STRING: plan_strings[nstrings++].variable = GUC_STORAGE(g, string); break;
         }
     }
     pfree(all);

@@ -85,6 +85,7 @@ namespace PlDotNET
                     name == "pldotnet" ? native : IntPtr.Zero;
                 NativeLibrary.SetDllImportResolver(typeof(Elog).Assembly, Resolve);
                 NativeLibrary.SetDllImportResolver(typeof(OutputResult).Assembly, Resolve);
+                Spi.SetServerVersion();
                 return 0;
             }
             catch (Exception)

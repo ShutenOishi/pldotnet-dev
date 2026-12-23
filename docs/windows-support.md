@@ -64,6 +64,14 @@ make pldotnet-install DESTDIR="$PWD/stage"
 
 Use `make pldotnet-install READY_TO_RUN=false DESTDIR="$PWD/stage"` for IL only. PGXS links the SDK's static nethost. Package paths relative to the same PostgreSQL prefix as on the destination. The Linux CI archive assumes a single source-build prefix. Distribution packages can split `pg_config --pkglibdir`, `--sharedir` and documentation across different roots. Check those locations before staging.
 
+## PostgreSQL 15–18 readiness
+
+PG19 x64 remains the CI and ZIP target. An experimental Linux x64 build against Ubuntu 24.04 PGDG server packages 15.20, 16.16, 17.12 and 18.7 passed `scripts/verify.py` locally with .NET 10.0.16 and 11.0.0. Each used a separately compiled module with matching headers, a disposable UTF-8 cluster, JIT disabled, 569 SQL assertions and the additional warmup, plan, EF, cancellation and resource tests. The native probe used GCC and the SDK's static nethost. These runs did not exercise the distribution PGXS packaging, xUnit clients, Windows import libraries, the disk-cache driver or benchmarks on those majors.
+
+The version guards account for PG15's shared GUC array and older ACL functions, PG15–16 row descriptor comparisons, the compatibility setting group rename and PG19's new GUC layout and callback type. PG15–16 may use value-per-call for more composite sets. SPI connection metadata and EF's SQL dialect use the server header major. Regenerate version-sensitive precompiled EF models for the target server. The offline default remains PG19.
+
+For an experimental build, use a fresh checkout or clean build tree per major, select its `pg_config`, and stage both managed images beside the corresponding native module. Use the target's own compiler and visibility flags. For example, forcing PG19's hidden visibility onto PG15 hid the module magic block in a local probe. In a disposable test installation, set the connection environment and run `python3 scripts/verify.py "$(pg_config --pkglibdir)/pldotnet-managed" 11 --postgres-major 17` for a PG17 server using .NET 11. Keep each test installation separate because the driver writes a fixture DLL.
+
 ## Files and upgrade
 
 | Component | Destination |
@@ -74,6 +82,8 @@ Use `make pldotnet-install READY_TO_RUN=false DESTDIR="$PWD/stage"` for IL only.
 | Optional approved function DLLs | `assemblies/` below the matching target directory |
 | Extension files | `extension/` in PostgreSQL's share directory, including 0.9, 0.10 and 0.11 base scripts and all three upgrades through 0.12 |
 | License and attribution | `share/doc/pldotnet` on Windows or the PGXS documentation directory under `pldotnet` on Linux |
+
+Use the inner `pldotnet-win-x64.zip` or `pldotnet-linux-x64.zip` inside a CI artifact. Its root corresponds to the PostgreSQL installation prefix. The outer artifact includes logs and test reports. From the matching checkout, run `python scripts/check-package.py path/to/pldotnet-win-x64.zip windows` or `python3 scripts/check-package.py path/to/pldotnet-linux-x64.zip linux`. This checks the layout, templates, runtime selection, extension scripts and notices. Verify provenance separately.
 
 Stage files as an administrator. Stop the server before replacing the native module and managed directories. Preserve and review any approved function DLLs. Keep the ZIP's directory structure and protect it from writes by the server identity. Start the server and run `CREATE EXTENSION pldotnet;` in a new database. For an existing C#-only 0.9, 0.10 or 0.11 catalog, back up and rehearse `ALTER EXTENSION pldotnet UPDATE TO '0.12';` before deploying. The upgrade preserves the SQL handlers and adds [optional warmup functions](warmup.md). It cannot update binary files or migrate historical F# functions. Old DLL declarations containing paths need to be rewritten as described in the [deployment policy](deployment.md).
 
