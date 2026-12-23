@@ -105,7 +105,16 @@ After installation, use a fresh administrator connection to the target database.
 psql -X -d appdb -f check-install.sql
 ```
 
-It checks the catalog, untrusted language handler and UTF-8 encoding, starts the runtime through the empty warmup hook, reports the server and cache limits, and runs a bound SPI query. Expect a notice with the selected .NET, Npgsql and EF Core assembly versions and `SPI 42`. The check calls no application functions and leaves no database objects. It requires PL/pgSQL for the catalog checks.
+The script uses PL/pgSQL to check the catalog version, both warmup hooks, UTF-8 encoding and the untrusted language's call handler, inline handler and validator. It starts the runtime through the empty warmup hook, reports the server and cache limits, and runs a bound SPI query. Expect a notice with the selected .NET, Npgsql and EF Core assembly versions and `SPI 42`. The check calls no application functions and leaves no database objects.
+
+Run `psql -X -v VERBOSITY=verbose -d appdb -f check-install.sql` to include SQLSTATEs.
+
+| SQLSTATE | Next step |
+| --- | --- |
+| `42704` | Confirm the database name and that you ran `CREATE EXTENSION pldotnet` there. |
+| `55000` | Read the hint. For a catalog mismatch, check the extension version and scripts. For a hostfxr or binding failure, check the service account's .NET installation and verify that the native module and both managed directories came from the same build. |
+| `22023` at runtime selection | Correct `PLDOTNET_RUNTIME` and restart the service. |
+| `0A000` at the encoding check | Use a UTF-8 database. |
 
 ## Naming inline functions and parameters
 

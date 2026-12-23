@@ -15,7 +15,7 @@ SELECT pldotnet.plcsharp_warmup(ARRAY['public.plus_one(integer)'::regprocedure])
 The result is the number of successfully prepared entries, including cache hits. No arguments, NULL or an empty array starts the runtime only and returns zero. The call prepares the managed handler for JIT and compiles the SQL body or loads the approved DLL and compiles its wrapper. It never calls the target function. First-use work can remain in the method, framework or iterator.
 
 * The SQL function is security invoker with public execution revoked. Grant schema usage and execution explicitly to a pool role if needed. Each target must be a superuser-owned PL/C# routine that the current user may execute in a schema they can use.
-* Pass up to 64 array elements. NULL elements count toward the limit and are skipped during preparation. A missing OID, wrong language, denied target, full function cache or compilation failure reports a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Warnings identify the supplied OID and keep the underlying SQLSTATE, detail and hint when available. Use `SELECT 12345::regprocedure;` with the reported OID to identify a routine that still exists. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
+* Pass up to 64 array elements. NULL elements count toward the limit and are skipped. A failed entry emits a warning and processing continues in a new subtransaction. Too many entries or failure to start the runtime raises a SQL error. Cancellation propagates. Invalid casts fail before the function runs. For optional names use `to_regprocedure('app.name(integer)')`.
 * Prefer an allowlist that leaves room in `pldotnet.max_cached_functions`. For a pool role, grant `USAGE` on schema `pldotnet` and `EXECUTE` on `pldotnet.plcsharp_warmup(regprocedure[])`.
 
 ### Diagnose a partial warmup
@@ -35,7 +35,15 @@ SELECT signature,
 FROM targets;
 ```
 
-Use `\set VERBOSITY verbose` in psql to include SQLSTATEs in warnings. A missing OID emits `42883`, a routine in another language emits `42809`, and missing privileges or a non-superuser owner emit `42501`. Check the schema and overload first. A bad definition emits `42P13` with compiler details when available. A full cache emits `54000`. Reconnect to clear the per-backend cache or reduce the warmup list on new connections. An oversized array raises `54000` before preparing any entries.
+Use `\set VERBOSITY verbose` in psql to include SQLSTATEs. SQL and bulk warmup warnings preserve the OID, SQLSTATE, detail and hint when available. For language, compilation and cache errors they also identify the overload, for example `(app.total(integer,pg_catalog.text))`. Missing and denied targets appear only by OID.
+
+| SQLSTATE | What to check |
+| --- | --- |
+| `42883` | The OID no longer identifies a routine. Resolve the signature again. |
+| `42501` | Check schema `USAGE`, routine `EXECUTE` and superuser ownership. |
+| `42809` | The selected overload uses another language. Check the schema and input types. |
+| `42P13` | Check the definition and any compiler diagnostics in `DETAIL`. |
+| `54000` | A warning means the backend cache is full. Reduce the list and reconnect. An error for more than 64 entries occurs before any preparation. Split the array into smaller groups. |
 
 ## Warm a schema or database
 

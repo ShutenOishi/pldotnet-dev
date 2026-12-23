@@ -20,6 +20,7 @@
 #include <commands/proclang.h>
 #include <lib/stringinfo.h>
 #include <utils/acl.h>
+#include <utils/regproc.h>
 #include <utils/resowner.h>
 #include <utils/tuplestore.h>
 
@@ -294,7 +295,9 @@ void pldotnet_SetDotNetMethods(void) {
     SNPRINTF(module, sizeof(module), "%s/pldotnet" DLSUFFIX, pkglib_path);
     initialize = (initialize_engine_fn)BIND(Initialize);
     if (initialize(pldotnet_HostString(module)) != 0)
-        elog(ERROR, "pldotnet: cannot register managed imports for %s", module);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: cannot register managed imports for %s", module),
+                        errhint("Check that the native module and pldotnet-managed directories come from the same build. Reconnect after deployment.")));
     compile_user_function = (compile_user_fn)BIND(CompileUserFunction);
     run_user_function = (run_user_fn)BIND(RunUserFunction);
     run_user_trigger = (run_user_tg_fn)BIND(RunUserTFunction);
@@ -353,7 +356,8 @@ static void warm_function(Oid oid) {
         pg_namespace_aclcheck(form->pronamespace, GetUserId(), ACL_USAGE) != ACLCHECK_OK)
 #endif
         ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-                        errmsg("warmup requires USAGE on the schema and EXECUTE on the routine")));
+                        errmsg("warmup requires USAGE on the schema and EXECUTE on the routine"),
+                        errhint("Check both grants for the role that opens the physical connection.")));
     if (form->prolang != get_language_oid("plcsharp", false))
         ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
                         errmsg("warmup target is not a PL/C# routine"),
@@ -402,7 +406,18 @@ static bool try_warmup(Oid oid, const char *signature, bool runtime) {
         if (err->sqlerrcode == ERRCODE_QUERY_CANCELED ||
             err->sqlerrcode == ERRCODE_ADMIN_SHUTDOWN)
             ReThrowError(err);
-        target = runtime ? "runtime" : signature ? signature : psprintf("function OID %u", oid);
+        /* Identify the overload for SQL and bulk warmup, but do not
+         * expand a denied or missing OID into a catalog name. */
+        if (runtime)
+            target = "runtime";
+        else if (signature)
+            target = signature;
+        else if (err->sqlerrcode == ERRCODE_WRONG_OBJECT_TYPE ||
+                 err->sqlerrcode == ERRCODE_INVALID_FUNCTION_DEFINITION ||
+                 err->sqlerrcode == ERRCODE_PROGRAM_LIMIT_EXCEEDED)
+            target = psprintf("function OID %u (%s)", oid, format_procedure_qualified(oid));
+        else
+            target = psprintf("function OID %u", oid);
         ereport(WARNING, (errcode(err->sqlerrcode),
                           errmsg("PL/C# warmup skipped %s: %s", target, err->message),
                           err->detail ? errdetail_internal("%s", err->detail) : 0,
@@ -430,7 +445,8 @@ void pldotnet_SessionWarmup(const char *targets) {
         if (!*item) break;
         if (++count > MAX_WARMUP_TARGETS) {
             ereport(WARNING, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-                              errmsg("PL/C# session warmup limited to %d entries", MAX_WARMUP_TARGETS)));
+                              errmsg("PL/C# session warmup limited to %d entries", MAX_WARMUP_TARGETS),
+                              errhint("Use additional calls to pldotnet.plcsharp_warmup after login.")));
             break;
         }
         /* Skip pairs of quotes, including adjacent pairs around an escaped

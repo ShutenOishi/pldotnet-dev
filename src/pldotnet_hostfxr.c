@@ -80,11 +80,22 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
 
 #ifdef _WIN32
     lib = LoadLibraryW(path);
-    if (!lib)
-        elog(ERROR, "pldotnet: LoadLibraryW(hostfxr) failed (%lu)", GetLastError());
+    if (!lib) {
+        DWORD error = GetLastError();
+
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: LoadLibraryW(hostfxr) failed (%lu)", error),
+                        errhint("Check the x64 .NET host and its dependencies in the PostgreSQL service environment.")));
+    }
 #else
     lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!lib) elog(ERROR, "pldotnet: dlopen(hostfxr) failed: %s", dlerror());
+    if (!lib) {
+        const char *reason = dlerror();
+
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: dlopen(hostfxr) failed: %s", reason ? reason : "unknown error"),
+                        errhint("Check the .NET host and its dependencies in the PostgreSQL service environment.")));
+    }
 #endif
     initialize = (hostfxr_initialize_for_runtime_config_fn)
         LOAD_SYMBOL(lib, "hostfxr_initialize_for_runtime_config");
@@ -94,7 +105,9 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
     resolve = (hostfxr_resolve_frameworks_for_runtime_config_fn)
         LOAD_SYMBOL(lib, "hostfxr_resolve_frameworks_for_runtime_config");
     if (!initialize || !get_delegate || !close_context || !resolve)
-        elog(ERROR, "pldotnet: hostfxr is missing a required entry point");
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: hostfxr is missing a required entry point"),
+                        errhint("Check DOTNET_ROOT and install a supported .NET host for this architecture.")));
 
     for (int major = 11; major >= 10; --major) {
         char filename[MAXPGPATH];
@@ -125,12 +138,16 @@ dotnet_loader pldotnet_LoadRuntime(const char *directory, char *library) {
                         errhint("Check DOTNET_ROOT, PLDOTNET_RUNTIME and the matching net<major>.0 directory for PlDotNET.dll and PlDotNET.runtimeconfig.json.")));
     rc = initialize(config, NULL, &context);
     if (rc < 0 || !context)
-        elog(ERROR, "pldotnet: cannot initialize %s (0x%x)", library, rc);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: cannot initialize %s (0x%x)", library, rc),
+                        errhint("Check the matching x64 runtime, service account permissions and PlDotNET.runtimeconfig.json.")));
 
     rc = get_delegate(context, hdt_load_assembly_and_get_function_pointer, &loader);
     close_context(context);
     if (rc != 0 || !loader)
-        elog(ERROR, "pldotnet: cannot get .NET assembly loader (0x%x)", rc);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: cannot get .NET assembly loader (0x%x)", rc),
+                        errhint("Check the PostgreSQL service log and the selected .NET runtime installation.")));
     return (dotnet_loader)loader;
 }
 
@@ -142,7 +159,8 @@ void *pldotnet_BindMethod(dotnet_loader loader, const char *library_path,
                     pldotnet_HostString(method), pldotnet_HostString(delegate_type), NULL, &target);
 
     if (rc != 0 || !target)
-        elog(ERROR, "pldotnet: cannot bind %s from %s (0x%x)",
-             method, library_path, rc);
+        ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+                        errmsg("pldotnet: cannot bind %s from %s (0x%x)", method, library_path, rc),
+                        errhint("Deploy the native module and complete pldotnet-managed directories from the same build, then reconnect.")));
     return target;
 }

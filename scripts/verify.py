@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import os
+import re
 import shutil
 import subprocess
 
@@ -28,6 +29,21 @@ def psql(*extra):
     subprocess.run(["psql", "-X", "-w", "-q", "-v", "ON_ERROR_STOP=1",
                     "-v", f"runtime={args.runtime}", "-v", f"major={args.postgres_major}", *extra], check=True)
 
+def check_warmup(script, expected, **environment):
+    result = subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
+                             "-f", script], stderr=subprocess.PIPE, encoding="utf-8",
+                            env={**os.environ, **environment})
+    print(result.stderr, end="")
+    result.check_returncode()
+    # Check each SQLSTATE and signature together. Missing and denied OIDs
+    # must remain numeric even if the corresponding name is visible.
+    warnings = re.findall(r"(\w{5}): PL/C# warmup skipped function OID \d+(?: \((.*)\))?: ",
+                          result.stderr)
+    for state, signature in expected:
+        names = [name for code, name in warnings if code == state]
+        if not names or any(name != signature for name in names):
+            raise RuntimeError(f"{script}: expected {state} with signature {signature!r}, got {names}")
+
 psql("-c", """BEGIN;
     CREATE EXTENSION pldotnet VERSION '0.9';
     ALTER EXTENSION pldotnet UPDATE TO '0.10';
@@ -50,22 +66,17 @@ psql("-c", """SET check_function_bodies = off;
     CREATE FUNCTION "warm;up".warm_throw() RETURNS integer LANGUAGE plcsharp AS 'throw new Exception("never warm by invoking");'""")
 targets = (r'public.smoke_add(int,int)\ ;public.missing();public.warm_invalid()'
            + ';' * 65 + r'\ "warm;up".warm_throw()\ ')
-warm = subprocess.run(["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
-                       "-f", "tests/warmup.sql"], stderr=subprocess.PIPE, encoding="utf-8",
-                      env={**os.environ, "PGOPTIONS": "-c session_preload_libraries=pldotnet "
-                           f"-c pldotnet.max_cached_functions=2 -c pldotnet.warmup={targets}"})
-print(warm.stderr, end="")
-warm.check_returncode()
-for state in ("42883", "42809", "54000"):
-    if f"{state}: PL/C# warmup skipped function OID " not in warm.stderr:
-        raise RuntimeError(f"Missing SQL warmup warning with SQLSTATE {state}")
-psql("-f", "tests/warmup-all.sql")
+check_warmup("tests/warmup.sql",
+             [("42883", ""), ("42809", "pg_catalog.now()"), ("54000", "public.smoke_versions()")],
+             PGOPTIONS="-c session_preload_libraries=pldotnet "
+                       f"-c pldotnet.max_cached_functions=2 -c pldotnet.warmup={targets}")
+check_warmup("tests/warmup-all.sql", [("42P13", "warm_group.bad()")])
 psql("-f", "tests/efcore.sql")
 psql("-f", "tests/robustness.sql")
 psql("-f", "tests/spiplans.sql")
 psql("-f", "tests/queries.sql")
 psql("-f", "tests/batches.sql")
-psql("-f", "tests/privileges.sql")
+check_warmup("tests/privileges.sql", [("42501", "")])
 psql("-f", "tests/resources.sql")
 results_table = """CREATE TABLE automated_test_results
                    (id serial PRIMARY KEY, feature text, test_name text, result boolean)"""

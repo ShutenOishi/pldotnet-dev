@@ -15,8 +15,11 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_language
                    WHERE lanname = 'plcsharp' AND NOT lanpltrusted AND
-                         lanplcallfoid = 'pldotnet.plcsharp_call_handler()'::pg_catalog.regprocedure) THEN
-        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Expected the untrusted plcsharp language and its handler';
+                         lanplcallfoid = pg_catalog.to_regprocedure('pldotnet.plcsharp_call_handler()') AND
+                         laninline = pg_catalog.to_regprocedure('pldotnet.plcsharp_inline_handler(pg_catalog.internal)') AND
+                         lanvalidator = pg_catalog.to_regprocedure('pldotnet.plcsharp_validator(pg_catalog.oid)')) THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Expected untrusted plcsharp with its call handler, inline handler and validator',
+            HINT = 'Check the installed pldotnet scripts and catalog version in this database.';
     END IF;
     IF pg_catalog.current_setting('server_encoding') <> 'UTF8' THEN
         RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'PL/C# requires a UTF-8 database';
