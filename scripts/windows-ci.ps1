@@ -5,7 +5,7 @@ param(
     [int] $Port = 55432,
     [ValidateSet('10', '11')]
     [string] $Runtime = '11',
-    [ValidateSet('18', '19')]
+    [ValidateSet('17', '18', '19')]
     [string] $PostgresMajor = '19',
     [ValidateSet('All', 'Build', 'Test')]
     [string] $Phase = 'All'
@@ -46,6 +46,7 @@ function Invoke-Logged([string] $Log, [string] $Program, [string[]] $ArgumentLis
 
 # Fixed EDB archives, with SHA-256 published next to each archive.
 $pgPin = switch ($PostgresMajor) {
+    '17' { @{ Version = '17.12'; Archive = 'postgresql-17.12-4-windows-x64-binaries.zip'; Sha256 = 'a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08' } }
     '18' { @{ Version = '18.7'; Archive = 'postgresql-18.7-4-windows-x64-binaries.zip'; Sha256 = 'c9bf7cec5fc3943bd89a3212db22d23394b1b14fa021432395bd1cbd05e77347' } }
     '19' { @{ Version = '19.0'; Archive = 'postgresql-19.0-1-windows-x64-binaries.zip'; Sha256 = 'bc397f1e58f018e364262074c2e9d960f6169e7436892dbe6e73313d1bb201ff' } }
 }

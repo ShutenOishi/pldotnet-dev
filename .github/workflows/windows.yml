@@ -105,6 +105,10 @@ jobs:
             runtime: '11'
           - pg: 18
             runtime: '10'
+          - pg: 17
+            runtime: '11'
+          - pg: 17
+            runtime: '10'
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -145,6 +149,10 @@ jobs:
           - pg: 18
             runtime: '11'
           - pg: 18
+            runtime: '10'
+          - pg: 17
+            runtime: '11'
+          - pg: 17
             runtime: '10'
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
