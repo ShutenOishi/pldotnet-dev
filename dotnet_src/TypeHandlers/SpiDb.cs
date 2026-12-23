@@ -52,6 +52,22 @@ public static class SpiDb
         return Pool<T>.Factory.CreateDbContext();
     }
 
+    /// <summary>Rent from the same one-slot pool with tracking disabled for this lease.</summary>
+    public static T RentNoTracking<T>() where T : DbContext
+    {
+        var db = Rent<T>();
+        try
+        {
+            db.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
+            return db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
+    }
+
     public static DbContextOptionsBuilder<T> Configure<T>(DbContextOptionsBuilder<T> builder)
         where T : DbContext
     {
@@ -84,22 +100,22 @@ internal sealed class SpiBatchFactory(ModificationCommandBatchFactoryDependencie
 // Share the EF command and binding across a small group. Each DML
 // statement still executes separately in SPI with its own row count.
 internal sealed class SpiModificationBatch(ModificationCommandBatchFactoryDependencies dependencies, int size)
-    : ReaderModificationCommandBatch(dependencies)
+    : ReaderModificationCommandBatch(dependencies, size)
 {
-    protected override int MaxBatchSize => size;
-
     protected override bool IsValid() => ParameterValues.Count <= 64 && base.IsValid();
 
     protected override void Consume(RelationalDataReader reader)
     {
         var results = reader.DbDataReader;
-        for (int i = 0; i < ModificationCommands.Count; ++i)
+        var commands = ModificationCommands;
+        var mappings = ResultSetMappings;
+        for (int i = 0; i < commands.Count; ++i)
         {
             if (i > 0 && !results.NextResult())
                 throw new InvalidOperationException("Missing SPI modification result.");
 
-            var command = ModificationCommands[i];
-            if (ResultSetMappings[i].HasFlag(ResultSetMapping.HasResultRow))
+            var command = commands[i];
+            if (mappings[i].HasFlag(ResultSetMapping.HasResultRow))
             {
                 if (reader.Read())
                 {
@@ -159,6 +175,7 @@ internal sealed class SpiBatchExecutor : IBatchExecutor
                     count += batch.ModificationCommands.Count;
                 }
                 token.ThrowIfCancellationRequested();
+                Spi.ThrowIfCancellationRequested();
                 success = true;
                 return count;
             }

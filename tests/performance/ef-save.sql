@@ -1,9 +1,17 @@
 -- Run after scalars.sql. Each round saves 16 groups of 16 identity rows.
 \set ON_ERROR_STOP on
+\if :{?interleaved}
+\set variant interleaved
+\set check_read true
+\else
+\set variant identity
+\set check_read false
+\endif
 BEGIN;
+SET LOCAL bench.check_read = :'check_read';
 CREATE TEMP TABLE save_items ("Id" integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                              "Amount" integer NOT NULL);
-CREATE FUNCTION bench_save() RETURNS int LANGUAGE plcsharp AS $$
+CREATE FUNCTION bench_save(check_read boolean) RETURNS int STRICT LANGUAGE plcsharp AS $$
     using var db = new Store(SpiDb.Options<Store>());
     int saved = 0;
     for (int batch = 0; batch < 16; ++batch)
@@ -14,10 +22,15 @@ CREATE FUNCTION bench_save() RETURNS int LANGUAGE plcsharp AS $$
         if (items.Any(i => i.Id <= 0 || (i.Id - 1) % 16 + 1 != i.Amount))
             throw new Exception("generated key mismatch");
         db.ChangeTracker.Clear();
+        if (check_read && CountFrom(db, items[0].Id) != 16)
+            throw new Exception("read after save mismatch");
     }
     return saved;
 
 // plcsharp-members
+    private static readonly Func<Store, int, int> CountFrom =
+        EF.CompileQuery((Store db, int first) => db.Set<Item>().Count(i => i.Id >= first));
+
     public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder model) =>
@@ -38,11 +51,12 @@ DECLARE
     elapsed numeric;
     allocated bigint;
     actual int;
+    check_read boolean := current_setting('bench.check_read')::boolean;
 BEGIN
     FOR r IN 0..9 LOOP
         allocated := bench_alloc();
         started := clock_timestamp();
-        actual := bench_save();
+        actual := bench_save(check_read);
         elapsed := extract(epoch FROM clock_timestamp() - started) * 1000;
         allocated := bench_alloc() - allocated;
         IF actual IS DISTINCT FROM 256 OR
@@ -53,5 +67,5 @@ BEGIN
         IF r = 0 THEN PERFORM pg_sleep(0.5); END IF;
     END LOOP;
 END $$;
-SELECT 'ef_save', 'identity', round, 256, ms, bytes, checksum FROM save_samples ORDER BY round;
+SELECT 'ef_save', :'variant', round, 256, ms, bytes, checksum FROM save_samples ORDER BY round;
 ROLLBACK;

@@ -170,14 +170,65 @@ DO $$
 $$ LANGUAGE plcsharp;
 ROLLBACK;
 
+-- Reuse one connection for reads, inserts and updates, including
+-- MaxBatchSize(1) and a failed save between successful operations.
+BEGIN;
+CREATE TEMP TABLE interleaved ("Id" integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                               "Amount" integer NOT NULL UNIQUE);
+DO $$
+    var builder = SpiDb.Configure(new DbContextOptionsBuilder<Store>());
+    builder.UseNpgsql(pg => pg.MaxBatchSize(1));
+    using var db = new Store(builder.Options);
+    for (int i = 1; i <= 4; ++i)
+    {
+        var row = new Item { Amount = i };
+        db.Add(row);
+        if (db.SaveChanges() != 1 || row.Id <= 0 || Read(db, row.Id) != i)
+            throw new Exception("read after insert");
+        row.Amount = -i;
+        if (db.SaveChangesAsync().GetAwaiter().GetResult() != 1 || Read(db, row.Id) != -i)
+            throw new Exception("read after update");
+        db.AddRange(new Item { Amount = 100 }, new Item { Amount = -i });
+        try { db.SaveChanges(); throw new Exception("expected conflict"); }
+        catch (DbUpdateException e) when (e.GetBaseException() is PostgresException { SqlState: "23505" }) { }
+        db.ChangeTracker.Clear();
+        if (Read(db, row.Id) != -i || db.Set<Item>().Count() != i)
+            throw new Exception("read after failed save");
+    }
+    Elog.Notice("PASS interleaved compiled reads and single-command saves");
+
+// plcsharp-members
+    private static readonly Func<Store, int, int> Read = EF.CompileQuery(
+        (Store db, int id) => db.Set<Item>().Where(i => i.Id == id).Select(i => i.Amount).Single());
+    public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder model) =>
+            model.Entity<Item>().ToTable("interleaved", "pg_temp");
+    }
+    public sealed class Item
+    {
+        public int Id { get; set; }
+        public int Amount { get; set; }
+    }
+$$ LANGUAGE plcsharp;
+ROLLBACK;
+
 -- Rent a stateless context across SQL invocations. EF resets its tracker
 -- after disposal, including after a failed save. Active leases cannot alias.
 BEGIN;
 CREATE TEMP TABLE lease_items ("Id" int PRIMARY KEY, "Amount" int NOT NULL UNIQUE);
 INSERT INTO lease_items VALUES (1, 42);
 CREATE FUNCTION lease_probe(mode int) RETURNS uuid LANGUAGE plcsharp STRICT AS $$
+    Guid readId;
+    using (var read = SpiDb.RentNoTracking<Store>())
+    {
+        readId = read.ContextId.InstanceId;
+        if (read.Set<Item>().Single().Amount != 42 + mode || read.ChangeTracker.Entries().Any() ||
+            read.ChangeTracker.QueryTrackingBehavior != QueryTrackingBehavior.NoTracking)
+            throw new Exception("no-tracking lease retained an entity");
+    }
     using var db = SpiDb.Rent<Store>();
-    if (db.ChangeTracker.Entries().Any() || !db.ChangeTracker.AutoDetectChangesEnabled ||
+    if (db.ContextId.InstanceId != readId || db.ChangeTracker.Entries().Any() || !db.ChangeTracker.AutoDetectChangesEnabled ||
         db.ChangeTracker.QueryTrackingBehavior != QueryTrackingBehavior.TrackAll ||
         db.Database.GetDbConnection().State != ConnectionState.Closed)
         throw new Exception("pooled state leaked");

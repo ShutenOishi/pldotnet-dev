@@ -209,13 +209,7 @@ public static partial class Spi
         Span<byte> nulls = count <= StackSlots ? stackalloc byte[count] : new byte[count];
         Bind(parameters, types, values, nulls);
 
-        // A single positional command needs neither rewriting nor a SQL copy.
-        if (SpiSql.CanExecuteDirectly(sql))
-        {
-            reader.Add(ExecuteStatement(sql, types, values, nulls));
-            return;
-        }
-
+        // A matching rewrite has already passed the SQL validation below.
         var token = owner?.SaveToken ?? default;
         if (owner?.LastRewrite is { } cached && cached.Matches(sql, parameters))
         {
@@ -228,8 +222,15 @@ public static partial class Spi
             return;
         }
 
-        // Keep at most one bounded rewrite on this connection. Never
-        // materialize an arbitrary script just to look for a cache hit.
+        // A single positional command needs neither rewriting nor a SQL copy.
+        if (SpiSql.CanExecuteDirectly(sql))
+        {
+            token.ThrowIfCancellationRequested();
+            reader.Add(ExecuteStatement(sql, types, values, nulls));
+            return;
+        }
+
+        // Never materialize an arbitrary script just to look for a cache hit.
         bool remember = owner != null && sql.Length <= 8192 && count is > 0 and <= 64;
         for (int i = 0; remember && i < count; ++i)
             remember = parameters[i].ParameterName.Length <= 256;

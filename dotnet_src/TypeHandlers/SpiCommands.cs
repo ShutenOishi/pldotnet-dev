@@ -29,10 +29,20 @@ public sealed class SpiConnection : DbConnection
 {
     private ConnectionState state;
 
-    // A single named query shape per logical connection. Never cache a
-    // parameter, Datum, result or user-defined type here.
-    internal SpiSql.Rewrite? LastRewrite { get; set; }
-    internal CancellationToken SaveToken { get; set; }
+    // Keep alternating reads and saves from evicting one another. A null
+    // token marks execution outside SaveChanges. A synchronous save uses
+    // CancellationToken.None and still has its own rewrite slot.
+    internal CancellationToken? SaveToken { get; set; }
+    private SpiSql.Rewrite? queryRewrite, saveRewrite;
+    internal SpiSql.Rewrite? LastRewrite
+    {
+        get => SaveToken.HasValue ? saveRewrite : queryRewrite;
+        set
+        {
+            if (SaveToken.HasValue) saveRewrite = value;
+            else queryRewrite = value;
+        }
+    }
 
     [AllowNull]
     public override string ConnectionString

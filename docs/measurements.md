@@ -1,5 +1,18 @@
 # PL/C# measurements and engineering decisions
 
+## Interleaved EF reads and saves
+
+Run [ef-save.sql](../tests/performance/ef-save.sql) with `psql -XwqAt -v interleaved=1 -f tests/performance/ef-save.sql` after loading `scalars.sql`. Each measured round uses one context to insert 16 groups of 16 identity rows. After each save it clears the tracker and checks that a compiled query starting at the first new key sees 16 rows. This exercises the separate bounded rewrites for saves and ordinary commands.
+
+Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun. A was `4f19899`, B was the save and query rewrite change. Both used the same fixture in order A B B A B A A B on the same VM and cluster for each runtime. Each pass used a fresh backend with one untimed and nine measured rounds. Each median covers 36 rounds per build, including the cost of the interleaved counts.
+
+| Runtime | Median ms before → after | Min–max ms before → after | Managed bytes per inserted row |
+| --- | ---: | ---: | ---: |
+| 10.0.16 | 15.331 → 19.647 | 12.462–115.842 → 12.903–138.792 | 6,153 → 5,669 |
+| 11.0.0 | 21.323 → 18.158 | 13.160–141.838 → 10.263–138.711 | 6,497 → 6,014 |
+
+The managed allocation medians fell by 483.25 bytes per inserted row on both runtimes. The elapsed medians moved in opposite directions. This workload favors alternating stable query shapes. It trades a second bounded SQL rewrite per connection for less repeated parsing.
+
 ## Typed integer projections and generated keys
 
 Local Ubuntu x64, PG19.0 (`-O1`), ReadyToRun, comparing `54d713a` with the typed reader on the same VM and cluster per runtime. Each fresh backend ran [100 compiled projections](../tests/performance/ef-reader.sql), [256 identity inserts](../tests/performance/ef-save.sql) and [500 compiled counts](../tests/efbench/Bench.cs) in that order. .NET 10 ran B A A B and .NET 11 ran A B B A with A as the reference. Each projection round checked 25,600 rows summing to 3,302,400. Each insert round checked the generated values and row count. Each count loop checked a sum of 2,750.
