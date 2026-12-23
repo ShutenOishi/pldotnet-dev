@@ -50,6 +50,10 @@ namespace PlDotNET
         private static readonly Lazy<string> TriggerTemplate = Template("UserTHandler.tcs");
         private static readonly Lazy<string> FunctionTemplate = Template("UserFunction.tcs");
 
+        // A verbatim C# identifier has the same name and can also be a
+        // keyword. Avoid loading the compiler's lexer on a disk cache hit.
+        private static string Identifier(string name) => name.StartsWith('@') ? name : "@" + name;
+
         private static bool IsOutput(byte mode) => (ProArgMode)mode is ProArgMode.Out or ProArgMode.InOut;
         private static bool IsResultColumn(byte mode) => IsOutput(mode) || mode == (byte)ProArgMode.Table;
 
@@ -574,7 +578,7 @@ namespace PlDotNET
                 string trigger_string = $@"
                     try
                     {{
-                        rv = (int){this.UserFunctionPrefix}.{this.FuncName}(tg);
+                        rv = (int){this.UserFunctionPrefix}.{Identifier(this.FuncName)}(tg);
 
                     }}
                     catch (Exception ex) when (ex.GetBaseException() is not (Npgsql.PostgresException or OperationCanceledException))
@@ -593,7 +597,7 @@ namespace PlDotNET
                 sb.AppendLine("var result = ");
             }
 
-            sb.Append($"{this.UserFunctionPrefix}.{this.FuncName}(");
+            sb.Append($"{this.UserFunctionPrefix}.{Identifier(this.FuncName)}(");
             for (int i = 0, argc = this.DotnetTypes.Length; i < argc; i++)
             {
                 byte mode = this.ParamModes[i];
@@ -741,12 +745,12 @@ namespace PlDotNET
             // for Set-Returning Functions, we create a C# generator
             if (this.IsTrigger)
             {
-                sb.Append($"public static ReturnMode {this.FuncName}(TriggerData tg");
+                sb.Append($"public static ReturnMode {Identifier(this.FuncName)}(TriggerData tg");
                 sb.Append($") {{\n#line 1\n{parts[0]}\n}}\n{members}");
                 return sb.ToString();
             }
 
-            sb.Append($"public static {this.ComplexReturnType} {this.FuncName}(");
+            sb.Append($"public static {this.ComplexReturnType} {Identifier(this.FuncName)}(");
 
             for (int i = 0, argc = this.DotnetTypes.Length; i < argc; i++)
             {
@@ -754,12 +758,12 @@ namespace PlDotNET
 
                 if (mode == (byte)ProArgMode.In)
                 {
-                    parameters.Add($"{this.DotnetTypes[i]}{aux} {this.ParamNames[i]}");
+                    parameters.Add($"{this.DotnetTypes[i]}{aux} {Identifier(this.ParamNames[i])}");
                 }
                 else if (mode == (byte)ProArgMode.InOut || mode == (byte)ProArgMode.Out)
                 {
                     string prefix = mode == (byte)ProArgMode.InOut ? "ref" : "out";
-                    parameters.Add($"{prefix} {this.DotnetTypes[i]}? {this.ParamNames[i]}");
+                    parameters.Add($"{prefix} {this.DotnetTypes[i]}? {Identifier(this.ParamNames[i])}");
                 }
                 else if (mode == (byte)ProArgMode.Table)
                 {
@@ -813,7 +817,7 @@ namespace PlDotNET
 
                 // does not handle `void` return types, as they're meaningless
                 var args = filteredParams.Select(param =>
-                        $"{(DatumConversion.ArrayTypes.ContainsKey((OID)param.TypeId) ? "Array" : DatumConversion.SupportedTypesStr[(OID)param.TypeId])}? {param.Name}")
+                        $"{(DatumConversion.ArrayTypes.ContainsKey((OID)param.TypeId) ? "Array" : DatumConversion.SupportedTypesStr[(OID)param.TypeId])}? {Identifier(param.Name)}")
                     .ToList();
 
                 // join the args and put parentheses around compound types

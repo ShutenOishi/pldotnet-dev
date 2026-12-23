@@ -1134,7 +1134,10 @@ static char *pldotnet_GetSqlParamsName(char **names, int input_names) {
         if (i) appendStringInfoChar(&params, ' ');
         if (names && names[i] && names[i][0]) {
             if (strchr(names[i], ' '))
-                elog(ERROR, "pldotnet: spaces in argument names are unsupported");
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+                         errmsg("invalid PL/C# argument name \"%s\"", names[i]),
+                         errhint("Use a C# identifier without spaces or omit the argument name.")));
             appendStringInfoString(&params, names[i]);
         } else {
             appendStringInfo(&params, "arg%d", i + 1);

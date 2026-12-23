@@ -77,6 +77,10 @@ Use `make pldotnet-install READY_TO_RUN=false DESTDIR="$PWD/stage"` for IL only.
 
 Stage files as an administrator. Stop the server before replacing the native module and managed directories. Preserve and review any approved function DLLs. Keep the ZIP's directory structure and protect it from writes by the server identity. Start the server and run `CREATE EXTENSION pldotnet;` in a new database. For an existing C#-only 0.9, 0.10 or 0.11 catalog, back up and rehearse `ALTER EXTENSION pldotnet UPDATE TO '0.12';` before deploying. The upgrade preserves the SQL handlers and adds [optional warmup functions](warmup.md). It cannot update binary files or migrate historical F# functions. Old DLL declarations containing paths need to be rewritten as described in the [deployment policy](deployment.md).
 
+## Naming inline functions and parameters
+
+Use C# identifiers for SQL function and argument names. PostgreSQL folds unquoted names to lowercase. Quote mixed-case names to preserve their spelling. Inside C#, prefix a keyword with `@`, as in `CREATE FUNCTION "double"("event" int) RETURNS int STRICT LANGUAGE plcsharp AS $$ return @event * 2; $$;`. This also works for `OUT` and `INOUT` parameters. Unnamed parameters use `arg1`, `arg2`, etc., by declaration position. SQL quoting alone cannot make spaces or punctuation valid in C#.
+
 ## In-process SQL
 
 For a single statement in the caller's session, bind positional values directly. Each pair supplies the PostgreSQL type and value for one placeholder in order. Bind data separately, including text containing SQL punctuation. Never interpolate user values into the SQL string.

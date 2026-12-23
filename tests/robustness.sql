@@ -356,3 +356,45 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+BEGIN;
+CREATE FUNCTION "double"("event" int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    return @event * 2;
+$$;
+CREATE FUNCTION "class"("new" int) RETURNS TABLE("int" integer, "string" text)
+STRICT LANGUAGE plcsharp AS $$
+    yield return (@new, "ok");
+$$;
+CREATE FUNCTION "params"(IN "base" int, OUT "object" int) LANGUAGE plcsharp AS $$
+    @object = @base + 1;
+$$;
+CREATE FUNCTION "ref"(INOUT "this" int, "π" int) LANGUAGE plcsharp AS $$
+    @this += π;
+$$;
+CREATE FUNCTION "@return"(int, "@in" int) RETURNS int STRICT LANGUAGE plcsharp AS $$
+    return arg1 + @in;
+$$;
+CREATE FUNCTION "delegate"() RETURNS trigger LANGUAGE plcsharp AS $$
+    return (int)tg.NewRow[0] == 0 ? ReturnMode.TriggerSkip : ReturnMode.Normal;
+$$;
+CREATE TEMP TABLE keyword_rows (n int);
+CREATE TRIGGER keyword_trigger BEFORE INSERT ON keyword_rows
+    FOR EACH ROW EXECUTE FUNCTION "delegate"();
+INSERT INTO keyword_rows VALUES (0), (42);
+DO $test$
+BEGIN
+    IF "double"(21) IS DISTINCT FROM 42 OR "params"(41) IS DISTINCT FROM 42 OR
+       "ref"(40, 2) IS DISTINCT FROM 42 OR "@return"(40, 2) IS DISTINCT FROM 42 OR
+       (SELECT n FROM keyword_rows) IS DISTINCT FROM 42 OR
+       NOT EXISTS (SELECT FROM "class"(42) WHERE "int" = 42 AND "string" = 'ok') THEN
+        RAISE EXCEPTION 'C# keyword identifiers';
+    END IF;
+    BEGIN
+        CREATE FUNCTION bad_name("two words" int) RETURNS int LANGUAGE plcsharp AS 'return 0;';
+        RAISE EXCEPTION 'accepted a space in an argument name';
+    EXCEPTION WHEN invalid_function_definition THEN
+        IF SQLERRM NOT LIKE '%two words%' THEN RAISE; END IF;
+    END;
+END
+$test$;
+ROLLBACK;
