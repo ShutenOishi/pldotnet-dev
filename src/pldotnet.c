@@ -16,6 +16,11 @@
 #include "pldotnet_main.h"
 #include "pldotnet_spi.h"
 #include <access/xact.h>
+#ifndef WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 int pldotnet_max_cached_functions;
 static char *warmup;
@@ -24,6 +29,26 @@ bool pldotnet_assembly_cache;
 PG_MODULE_MAGIC;
 
 PGDLLEXPORT void _PG_init(void);
+
+#ifndef WIN32
+/* The path can change between the managed length check and open. Never
+ * block on a substituted FIFO or follow a link. The caller owns the fd. */
+PGDLLEXPORT intptr_t pldotnet_OpenCacheImage(const char *path);
+
+intptr_t pldotnet_OpenCacheImage(const char *path) {
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (st.st_mode & 07777) != 0600 || st.st_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+#endif
 
 void _PG_init(void) {
     DefineCustomIntVariable("pldotnet.max_spi_plans",

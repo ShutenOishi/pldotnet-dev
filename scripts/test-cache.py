@@ -14,7 +14,7 @@ if cache.exists():
 def run(sql, expected="", hit=False):
     p = subprocess.run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-c",
                         "SET client_min_messages=debug1; SET pldotnet.assembly_cache=on",
-                        "-c", sql], text=True, capture_output=True)
+                        "-c", sql], text=True, capture_output=True, timeout=90)
     if p.returncode or p.stdout.strip() != expected or (
             hit is not None and ("authenticated assembly cache hit" in p.stderr) != hit):
         raise RuntimeError(f"unexpected cache result: {p.stdout} {p.stderr}")
@@ -56,6 +56,20 @@ if os.name == "posix":
         run(query, "42", False)
     finally:
         cache.chmod(0o700)
+    run(query, "42", True)
+
+    # A readable but over-permissive image must be replaced with a private
+    # file. A leftover FIFO must never wait for a writer in the backend.
+    entry.chmod(0o644)
+    run(query, "42", False)
+    if stat.S_IMODE(entry.stat().st_mode) != 0o600:
+        raise RuntimeError("cache repair did not restore private permissions")
+    run(query, "42", True)
+    entry.unlink()
+    os.mkfifo(entry, mode=0o600)
+    run(query, "42", False)
+    if not stat.S_ISREG(entry.stat().st_mode):
+        raise RuntimeError("cache repair did not replace the FIFO")
     run(query, "42", True)
 
     # Even a valid slot behind a symlink must be skipped. Publish over

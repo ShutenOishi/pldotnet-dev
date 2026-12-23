@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Win32.SafeHandles;
 using PlDotNET.Common;
 
 namespace PlDotNET;
@@ -78,13 +79,26 @@ internal sealed class AssemblyCache(string file, byte[] key)
         }
     }
 
+    [DllImport("pldotnet")]
+    private static extern SafeFileHandle pldotnet_OpenCacheImage([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
     internal MemoryStream? Read()
     {
         try
         {
-            if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+            // Check the directory entry before opening it. In particular a
+            // FIFO reports zero length but opening it can block the backend.
+            // Recheck the opened file's size below in case a writer replaced it.
+            var info = new FileInfo(file);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                info.Length is <= Tag or > MaxImage + Tag ||
+                (!OperatingSystem.IsWindows() && info.UnixFileMode != Private))
                 return null;
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var handle = OperatingSystem.IsWindows()
+                ? File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
+                : pldotnet_OpenCacheImage(file);
+            if (handle.IsInvalid) return null;
+            using var stream = new FileStream(handle, FileAccess.Read);
             long size = stream.Length;
             if (size is <= Tag or > MaxImage + Tag) return null;
             var payload = new byte[size - Tag];
