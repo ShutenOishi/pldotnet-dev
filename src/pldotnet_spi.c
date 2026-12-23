@@ -26,6 +26,7 @@
 #include <access/htup_details.h>
 #include <ctype.h>
 #include <access/xact.h>
+#include <executor/tuptable.h>
 #include <miscadmin.h>
 #include <mb/pg_wchar.h>
 #include <utils/guc_tables.h>
@@ -258,11 +259,93 @@ void pldotnet_CheckManagedResult(int result) {
         ereport(ERROR, (errcode(failure_state), errmsg_internal("%s", failure_message)));
 }
 
+/* A one-column by-value scalar can outlive the executor without copying
+ * a tuple or retaining a slot. Decide from the actual result descriptor
+ * on every execution, including after a kept plan has been revalidated. */
+typedef struct ScalarReceiver {
+    DestReceiver dest;
+    DestReceiver *fallback;
+    SpiScalar *scalar;
+    uint64 rows;
+} ScalarReceiver;
+
+static void scalar_start(DestReceiver *dest, int operation, TupleDesc desc) {
+    ScalarReceiver *receiver = (ScalarReceiver *)dest;
+
+    if (desc->natts != 1 || !TupleDescAttr(desc, 0)->attbyval) {
+        receiver->fallback = CreateDestReceiver(DestSPI);
+        receiver->fallback->rStartup(receiver->fallback, operation, desc);
+    }
+}
+
+static bool scalar_receive(TupleTableSlot *slot, DestReceiver *dest) {
+    ScalarReceiver *receiver = (ScalarReceiver *)dest;
+
+    if (receiver->fallback)
+        return receiver->fallback->receiveSlot(slot, receiver->fallback);
+    if (++receiver->rows == 1) {
+        SpiScalar *scalar = receiver->scalar;
+
+        scalar->value = slot_getattr(slot, 1, &scalar->isnull);
+        scalar->type = TupleDescAttr(slot->tts_tupleDescriptor, 0)->atttypid;
+    }
+    /* Keep executing through later errors, RETURNING and the row cap. */
+    return true;
+}
+
+static void scalar_shutdown(DestReceiver *dest) {
+    ScalarReceiver *receiver = (ScalarReceiver *)dest;
+
+    if (receiver->fallback)
+        receiver->fallback->rShutdown(receiver->fallback);
+}
+
+static void scalar_destroy(DestReceiver *dest) {
+    /* Stack-owned. The fallback is PostgreSQL's permanent SPI receiver. */
+}
+
+static int execute_scalar_plan(SPIPlanPtr plan, int count, Oid *types,
+                               Datum *values, const char *nulls, long limit,
+                               SpiScalar *scalar, uint64 *rows) {
+    ScalarReceiver receiver = {
+        {scalar_receive, scalar_start, scalar_shutdown, scalar_destroy, DestSQLFunction},
+        NULL, scalar, 0
+    };
+    SPIExecuteOptions options = {0};
+    /* Like LOCAL_FCINFO, keep the flexible array aligned. This path only
+     * accepts kept plans, whose argument count is bounded by MAX_PLAN_ARGS. */
+    union {
+        ParamListInfoData header;
+        char bytes[offsetof(ParamListInfoData, params) + MAX_PLAN_ARGS * sizeof(ParamExternData)];
+    } params;
+    int rc;
+
+    if (count) {
+        Assert(count <= MAX_PLAN_ARGS);
+        memset(&params.header, 0, offsetof(ParamListInfoData, params));
+        options.params = &params.header;
+        options.params->numParams = count;
+        for (int i = 0; i < count; ++i) {
+            ParamExternData *arg = &options.params->params[i];
+
+            arg->ptype = types[i];
+            arg->pflags = PARAM_FLAG_CONST;
+            arg->value = values[i];
+            arg->isnull = nulls[i] == 'n';
+        }
+    }
+    options.dest = &receiver.dest;
+    options.tcount = limit + 1;
+    rc = SPI_execute_plan_extended(plan, &options);
+    *rows = receiver.rows;
+    return rc;
+}
+
 /* A PostgreSQL ERROR must not longjmp over a managed stack frame. Roll
  * back the failed statement before returning control to a C# catch block. */
-SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
-                                   Datum *values, const char *nulls,
-                                   uint64 *processed, ErrorData **error) {
+static SPITupleTable *execute_statement(const char *sql, int count, Oid *types,
+                                        Datum *values, const char *nulls,
+                                        uint64 *processed, ErrorData **error, SpiScalar *scalar) {
     MemoryContext caller = CurrentMemoryContext;
     ResourceOwner owner = CurrentResourceOwner;
     SPITupleTable *volatile table = NULL;
@@ -285,18 +368,20 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
             check_plan_context();
         if (!nested && plan_capacity && count <= MAX_PLAN_ARGS)
             plan = cached_plan(sql, count, types);
-        if (plan)
+        if (plan && scalar)
+            rc = execute_scalar_plan(plan, count, types, values, nulls, limit, scalar, processed);
+        else if (plan)
             rc = SPI_execute_plan(plan, values, nulls, false, limit + 1);
         else
             rc = SPI_execute_with_args(sql, count, types, values, nulls, false, limit + 1);
 
         if (rc < 0)
             elog(ERROR, "SPI execution failed: %s", SPI_result_code_string(rc));
-        if (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit)
+        if (*processed > (uint64)limit || (SPI_tuptable && SPI_tuptable->numvals > (uint64)limit))
             ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
                             errmsg("SPI result exceeds pldotnet.max_spi_rows (%ld)", limit)));
         table = SPI_tuptable;
-        *processed = table ? table->numvals : SPI_processed;
+        if (!*processed) *processed = table ? table->numvals : SPI_processed;
         ReleaseCurrentSubTransaction();
     }
     PG_CATCH();
@@ -315,6 +400,19 @@ SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
     CurrentResourceOwner = owner;
     plan_busy = nested;
     return table;
+}
+
+SPITupleTable *pldotnet_SPIExecute(const char *sql, int count, Oid *types,
+                                   Datum *values, const char *nulls,
+                                   uint64 *processed, ErrorData **error) {
+    return execute_statement(sql, count, types, values, nulls, processed, error, NULL);
+}
+
+SPITupleTable *pldotnet_SPIExecuteScalar(const char *sql, int count, Oid *types,
+                                         Datum *values, const char *nulls,
+                                         uint64 *processed, ErrorData **error, SpiScalar *scalar) {
+    *scalar = (SpiScalar){0};
+    return execute_statement(sql, count, types, values, nulls, processed, error, scalar);
 }
 
 /* Only PostgreSQL non-atomic contexts (e.g. a top-level CALL) allow this. */

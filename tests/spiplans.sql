@@ -254,3 +254,29 @@ BEGIN
 END
 $test$;
 ROLLBACK;
+
+-- A by-value scalar need not build an SPI tuple table. Wider and by-reference
+-- results still need the normal receiver, even when the SQL text is unchanged.
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+SET LOCAL pldotnet.max_spi_plans = 4;
+CREATE TEMP TABLE scalar_shape (v integer);
+INSERT INTO scalar_shape VALUES (42);
+DO $$
+    const string query = "SELECT * FROM pg_temp.scalar_shape";
+    if (!Equals(Spi.ExecuteScalar(query), 42) || !Equals(Spi.ExecuteScalar(query), 42))
+        throw new Exception("initial scalar shape");
+    Spi.ExecuteScalar("ALTER TABLE pg_temp.scalar_shape ALTER COLUMN v TYPE text USING v::text");
+    if (!Equals(Spi.ExecuteScalar(query), "42")) throw new Exception("changed scalar shape");
+    Spi.ExecuteScalar("ALTER TABLE pg_temp.scalar_shape ADD COLUMN extra int");
+    if (!Equals(Spi.ExecuteScalar(query), "42")) throw new Exception("wide scalar shape");
+
+    foreach (int count in new[] { 64, 65 })
+    {
+        var args = Enumerable.Range(1, count).Select(i => (NpgsqlDbType.Integer, (object?)i)).ToArray();
+        args[count - 1].Item2 = null;
+        string sql = $"SELECT COALESCE(${count}, ${count - 1}) - $1";
+        if (!Equals(Spi.ExecuteScalar(sql, args), count - 2)) throw new Exception("scalar argument boundary");
+    }
+$$ LANGUAGE plcsharp;
+ROLLBACK;

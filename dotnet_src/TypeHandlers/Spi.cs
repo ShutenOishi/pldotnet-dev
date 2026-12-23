@@ -133,12 +133,15 @@ public static partial class Spi
         return ExecuteScalarCore(command.CommandText, types, values, nulls);
     }
 
-    private static object? ExecuteScalarCore(string sql, ReadOnlySpan<OID> types,
+    private static unsafe object? ExecuteScalarCore(string sql, ReadOnlySpan<OID> types,
         ReadOnlySpan<nint> values, ReadOnlySpan<byte> nulls)
     {
-        nint table = pldotnet_SPIExecute(sql, types.Length, types, values, nulls,
-            out ulong processed, out nint error);
+        Scalar scalar;
+        nint table = pldotnet_SPIExecuteScalar(sql, types.Length, types, values, nulls,
+            out ulong processed, out nint error, &scalar);
         ThrowIfError(error);
+        if (scalar.Type != 0)
+            return scalar.IsNull != 0 ? DBNull.Value : DatumConversion.InputValue(scalar.Value, scalar.Type);
         if (table == 0) return null;
         try
         {
@@ -314,6 +317,19 @@ public static partial class Spi
         ReadOnlySpan<byte> nulls,
         out ulong processed,
         out IntPtr error);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Scalar
+    {
+        public nint Value;
+        public OID Type;
+        public byte IsNull;
+    }
+
+    [LibraryImport("pldotnet", StringMarshalling = StringMarshalling.Utf8)]
+    private static unsafe partial nint pldotnet_SPIExecuteScalar(
+        string sql, int count, ReadOnlySpan<OID> types, ReadOnlySpan<nint> values,
+        ReadOnlySpan<byte> nulls, out ulong processed, out nint error, Scalar* scalar);
 
     [DllImport("pldotnet")]
     private static extern void pldotnet_SPIEndTransaction([MarshalAs(UnmanagedType.I1)] bool commit, out IntPtr error);
